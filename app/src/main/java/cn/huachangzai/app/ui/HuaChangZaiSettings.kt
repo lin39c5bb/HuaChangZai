@@ -19,6 +19,7 @@ import cn.huachangzai.app.DebugSession
 import cn.huachangzai.app.ConversationLanguage
 import cn.huachangzai.app.defaultPrompt
 import cn.huachangzai.app.services.voicePresets
+import cn.huachangzai.app.services.WebProvider
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -61,7 +62,7 @@ data class SettingField(
 
 private val sections = mapOf(
     "chat" to "对话", "persona" to "提示词", "vision" to "读图", "asr" to "识别",
-    "tts" to "朗读", "memory" to "记忆", "log" to "请求记录",
+    "tts" to "朗读", "web" to "联网", "memory" to "记忆", "log" to "请求记录",
 )
 
 private val modelProviders = mapOf(
@@ -80,6 +81,7 @@ private val modelProviders = mapOf(
 )
 
 private fun fieldsFor(section: String, mode: String?): List<String> = when (section) {
+    "web" -> listOfNotNull(WebProvider.from(mode)?.keyField)
     "chat" -> listOf("chatUrl", "chatModel", "chatKey")
     "vision" -> listOf("visionUrl", "visionModel", "visionKey")
     "asr" -> when (mode) {
@@ -115,6 +117,7 @@ internal fun HuaChangZaiSettings(
     val mode = changes[modeKey]
     val language = ConversationLanguage.from(changes)
     val defaultPrompts = mapOf(
+        "web" to "中国国家博物馆 开放时间 官网",
         "chat" to language.text("用普通话说句早上好。", "用简体粤语讲句早晨。"),
         "vision" to language.text("请用普通话简短描述这张图片。", "请用粤语简短讲吓呢张相。"),
         "persona" to language.text("今天去市场买鱼，一条要四十多块，真贵啊。", "今日去市场买咗条鱼，好贵呀，成四十几蚊。"),
@@ -179,6 +182,19 @@ internal fun HuaChangZaiSettings(
                             }
                             if (section == "vision") Text("请选择支持图片输入的模型。")
                         }
+                        if (section == "web") {
+                            Text("联网搜索与网页读取")
+                            val providers = mapOf("off" to "关闭") + WebProvider.entries.associate { it.id to it.label }
+                            Choices(providers, mode, enabled) {
+                                changes[modeKey] = it
+                                debug.results.remove("web")
+                                debug.results.remove("fetch")
+                                debug.results.remove("preview")
+                            }
+                            if (mode == "off") return@Column
+                            Text("搜索词和链接会发给所选服务，结果会发给对话模型。DeepSeek 官方对话可复用对话密钥。")
+                            Text("正式对话受「对话 → 模型工具调用」控制。使用其他对话服务时，请选择支持工具的模型并开启工具调用。")
+                        }
                         if (section == "asr" || section == "tts") {
                             val providers = if (section == "asr") {
                                 mapOf("deepseek" to "DeepSeek", "qwen" to "百炼", "openai" to "OpenAI 兼容")
@@ -234,6 +250,10 @@ internal fun HuaChangZaiSettings(
                                 value = changes.getValue(name),
                                 onValueChange = {
                                     changes[name] = it
+                                    if (section == "web") {
+                                        debug.results.remove("web")
+                                        debug.results.remove("fetch")
+                                    }
                                     if (name.startsWith("bailian") || name in setOf("asrUrl", "asrKey")) debug.results.remove("tts")
                                     if (name in setOf("context_budget", "chatUrl", "visionUrl", "visionModel")) debug.results.remove("preview")
                                 },
@@ -284,6 +304,14 @@ internal fun HuaChangZaiSettings(
                         }
                         TestActions(section, debug, prompt, language, enabled) { debug.test(section, changes.toMap(), prompt) }
                         debug.results[section]?.let { ResultPanel(it) }
+                        if (section == "web") {
+                            val url = prompts["fetch"] ?: "https://api-docs.deepseek.com/"
+                            OutlinedTextField(url, { prompts["fetch"] = it }, Modifier.fillMaxWidth(),
+                                enabled = enabled, label = { Text("公开网页地址") }, singleLine = true)
+                            Button({ debug.test("fetch", changes.toMap(), url) }, Modifier.fillMaxWidth(),
+                                enabled = enabled && url.isNotBlank()) { Text("测试网页读取") }
+                            debug.results["fetch"]?.let { ResultPanel(it) }
+                        }
                     }
                 }
             }
@@ -450,6 +478,7 @@ private fun TestActions(
         else -> prompt.isNotBlank()
     }
     val label = when (section) {
+        "web" -> "测试联网搜索"
         "tts" -> "合成并试听"
         "memory" -> "读取记忆和压缩进度"
         else -> "测试${sections[section]}"

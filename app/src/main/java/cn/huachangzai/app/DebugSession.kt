@@ -15,6 +15,7 @@ import cn.huachangzai.app.memory.search
 import cn.huachangzai.app.services.ServiceException
 import cn.huachangzai.app.services.ServiceMessage
 import cn.huachangzai.app.services.Services
+import cn.huachangzai.app.services.WebTools
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -100,6 +101,11 @@ internal class DebugSession(
             }
             try {
                 val result = when (section) {
+                    "web", "fetch" -> {
+                        val web = WebTools(settings, ::log)
+                        if (section == "fetch") web.allowLinks(text)
+                        web.request(section == "fetch", text)
+                    }
                     "chat" -> services.chat(listOf(ServiceMessage("user", text)), maxTokens = 700)
                     "persona" -> {
                         val sample = ChatContext(listOf(ChatMessage(0, "user", text)), "")

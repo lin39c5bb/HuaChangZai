@@ -37,6 +37,10 @@ internal sealed interface ChatTurn {
 data class ServiceSetting(val key: String, val label: String, val default: String, val secret: Boolean = false)
 
 val serviceSettings = listOf(
+    ServiceSetting("webMode", "联网服务", "off"),
+    ServiceSetting("deepseekWebKey", "DeepSeek 联网密钥（官方对话可留空）", "", secret = true),
+    ServiceSetting("tavilyKey", "Tavily API 密钥", "", secret = true),
+    ServiceSetting("exaKey", "Exa API 密钥", "", secret = true),
     ServiceSetting("chatUrl", "对话 API 基础地址", "https://$DEEPSEEK_HOST"),
     ServiceSetting("chatKey", "对话 API 密钥", "", secret = true),
     ServiceSetting("chatModel", "对话模型", "deepseek-flash"),
@@ -348,7 +352,7 @@ private const val MAX_MP3_BYTES = 4 * 1024 * 1024
 internal const val MAX_WAV_BYTES = 16 * 1024 * 1024
 private const val MAX_TTS_CHARS = 4_000
 
-private suspend fun <Result> call(name: String, block: (CoroutineContext) -> Result): Result =
+internal suspend fun <Result> call(name: String, block: (CoroutineContext) -> Result): Result =
     withContext(Dispatchers.IO) {
         try {
             block(coroutineContext)
@@ -365,7 +369,7 @@ private suspend fun <Result> call(name: String, block: (CoroutineContext) -> Res
         }
     }
 
-private fun apiEndpoint(base: String, suffix: String): URI {
+internal fun apiEndpoint(base: String, suffix: String): URI {
     val address = base.trimEnd('/')
     val uri = try {
         URI(if (address.endsWith(suffix)) address else address + suffix)
@@ -378,7 +382,7 @@ private fun apiEndpoint(base: String, suffix: String): URI {
     return uri
 }
 
-private fun URI.isOfficialDeepSeek(): Boolean = host.equals(DEEPSEEK_HOST, ignoreCase = true) && (port == -1 || port == 443)
+internal fun URI.isOfficialDeepSeek(): Boolean = host.equals(DEEPSEEK_HOST, ignoreCase = true) && (port == -1 || port == 443)
 
 private fun postJson(
     endpoint: URI,
@@ -494,6 +498,8 @@ internal fun post(
         val elapsed = (System.nanoTime() - started) / 1_000_000
         val host = diagnosticHost(endpoint)
         val operation = when {
+            endpoint.path.startsWith("/v1/tools/") && host == DEEPSEEK_HOST -> endpoint.path.substringAfterLast('/')
+            host == "api.tavily.com" || host == "api.exa.ai" -> endpoint.path.removePrefix("/")
             endpoint.path.endsWith("/tools/asr") || endpoint.path.endsWith("/audio/transcriptions") -> "asr"
             audioFormat != null || headers.containsKey("X-DashScope-SSE") -> "tts"
             else -> "completion"
@@ -507,6 +513,7 @@ internal fun post(
 private fun diagnosticHost(uri: URI): String {
     val host = uri.host.lowercase(Locale.ROOT)
     return when {
+        host == "api.tavily.com" || host == "api.exa.ai" -> host
         host == DEEPSEEK_HOST || host == "api.openai.com" -> host
         host.endsWith(".speech.microsoft.com") -> "*.speech.microsoft.com"
         host.endsWith(".maas.aliyuncs.com") -> "*.maas.aliyuncs.com"

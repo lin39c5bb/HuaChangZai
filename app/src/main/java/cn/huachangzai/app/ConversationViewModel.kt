@@ -27,6 +27,10 @@ import cn.huachangzai.app.services.ServiceException
 import cn.huachangzai.app.services.ServiceMessage
 import cn.huachangzai.app.services.MAX_PHOTO_BYTES
 import cn.huachangzai.app.services.Services
+import cn.huachangzai.app.services.WebProvider
+import cn.huachangzai.app.services.WebTools
+import cn.huachangzai.app.services.searchTool
+import cn.huachangzai.app.services.fetchTool
 import cn.huachangzai.app.services.serviceSettings
 import cn.huachangzai.app.ui.HomeMessage
 import cn.huachangzai.app.ui.HomeState
@@ -156,6 +160,11 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
         val next = defaults() + values.mapValues { it.value.trim() } + ("budget_unit" to "tokens")
         if ((next["context_budget"]?.toIntOrNull() ?: 0) !in 1_500..100_000) {
             settingsError = "请在记忆页将对话预算设为 1500 到 100000 之间的整数。"
+            return
+        }
+        val provider = WebProvider.from(next["webMode"])
+        if (provider != null && provider.key(next).isBlank()) {
+            settingsError = "请在联网页填写 " + provider.label + " 密钥，或关闭联网。"
             return
         }
         viewModelScope.launch {
@@ -416,14 +425,20 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
         if (!memoryEnabled && store.commandType(context.messages.last().text) == MemoryCommand.NEED_SCOPE) {
             return language.text("这次用不了记忆工具，那件事还没撤回。", "今次用唔到记忆工具，未撤回。")
         }
-        val tools = buildList {
+        val current = context.messages.last { it.role == "user" }
+        val web = WebTools(settings, debug::log)
+        var tools = buildList {
+            if (webEnabled(settings, context)) {
+                web.allowLinks(current.text)
+                add(searchTool)
+                if (web.canFetch) add(fetchTool)
+            }
             if (lifeToolsEnabled(settings, context)) addAll(androidTools + weatherTool)
             if (memoryEnabled) addAll(memoryTools)
         }
         if (tools.isEmpty()) return services.chat(messages, maxTokens = 700)
         val results = mutableListOf<Pair<ToolCall, String>>()
         val found = mutableSetOf<String>()
-        val current = context.messages.last { it.role == "user" }
         repeat(4) { round ->
             val turn = services.chatTurn(messages, maxTokens = 700,
                 tools = if (round < 3) tools else emptyList(), results = results)
@@ -432,6 +447,19 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
             val args = tool.arguments
             val ref = args.optString("ref")
             val output = when (tool.name) {
+                "web_search", "fetch_url" -> {
+                    val fetch = tool.name == "fetch_url"
+                    val input = args.optString(if (fetch) "url" else "query")
+                    tools = emptyList()
+                    try {
+                        val result = web.request(fetch, input, minOf(4000, budget / 3))
+                        if (!fetch && web.canFetch) tools = listOf(fetchTool)
+                        result
+                    } catch (error: ServiceException) {
+                        debug.log("联网失败 · " + error.message)
+                        "本次联网失败，无法核实。"
+                    }
+                }
                 "search_memory" -> store.search(args.getString("query").take(120), current.id).also { records ->
                     Regex("(?m)^[EM][0-9]+ ").findAll(records).forEach { found.add(it.value.trim()) }
                 }
