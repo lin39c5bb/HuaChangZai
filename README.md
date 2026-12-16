@@ -31,6 +31,10 @@ gradle :app:assembleDebug
 
 调试 APK 生成在 `app/build/outputs/apk/debug/app-debug.apk`。当前版本处于原型阶段，闹钟和日历的交互取决于设备上安装的应用。
 
+## 设计记录
+
+这里保留早期需求、技术调研和实施计划。 [需求讨论](discussion/discussion.md) · [技术调研](discussion/draft.md) · [实施计划](discussion/plan.md)
+
 ## 许可
 
 听伴原创代码采用 **PolyForm Noncommercial License 1.0.0**，按条款允许非商业用途下的使用、修改和分发。第三方组件、天气和地名数据各自适用其上游条款。 [项目许可证](LICENSE) · [上游许可与致谢](THIRD_PARTY_NOTICES.md)
