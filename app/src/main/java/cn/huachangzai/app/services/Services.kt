@@ -1,4 +1,6 @@
-package com.tingban.app.services
+package cn.huachangzai.app.services
+
+import cn.huachangzai.app.ConversationLanguage
 
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -50,7 +52,7 @@ val serviceSettings = listOf(
     ServiceSetting("asrUrl", "语音识别 API 基础地址（按百炼工作空间填写）", ""),
     ServiceSetting("asrKey", "语音识别 API 密钥", "", secret = true),
     ServiceSetting("asrModel", "语音识别模型（留空用协议默认模型）", ""),
-    ServiceSetting("asrLanguage", "识别语言（百炼默认 yue，其他留空自动识别）", ""),
+    ServiceSetting("asrLanguage", "识别语言（留空跟随对话语言）", ""),
     ServiceSetting("openaiAsrUrl", "识别 API 基础地址", ""),
     ServiceSetting("openaiAsrKey", "识别 API 密钥", "", secret = true),
     ServiceSetting("openaiAsrModel", "识别模型", "gpt-4o-mini-transcribe"),
@@ -61,8 +63,8 @@ val serviceSettings = listOf(
     ServiceSetting("bailianTtsUrl", "北京工作空间地址（留空沿用百炼识别地址）", ""),
     ServiceSetting("bailianTtsKey", "朗读密钥（同工作空间可沿用识别密钥）", "", secret = true),
     ServiceSetting("bailianModel", "百炼朗读模型", "cosyvoice-v3-flash"),
-    ServiceSetting("cosyVoice", "CosyVoice 粤语音色", "longjiaxin_v3"),
-    ServiceSetting("qwenVoice", "千问粤语音色", "Kiki"),
+    ServiceSetting("cosyVoice", "CosyVoice 音色", ""),
+    ServiceSetting("qwenVoice", "千问音色", ""),
     ServiceSetting("bailianRate", "百炼语速", "1.0"),
     ServiceSetting("deepseekUrl", "DeepSeek 语音合成 API 基础地址", DEEPSEEK_BASE),
     ServiceSetting("deepseekKey", "DeepSeek 语音合成密钥（官方服务可复用对话密钥）", "", secret = true),
@@ -71,28 +73,14 @@ val serviceSettings = listOf(
     ServiceSetting("ttsUrl", "兼容语音合成 API 基础地址", ""),
     ServiceSetting("ttsKey", "语音合成 API 密钥", "", secret = true),
     ServiceSetting("ttsModel", "兼容语音合成模型", "gpt-4o-mini-tts"),
-    ServiceSetting("ttsVoice", "朗读音色（Azure 默认 HiuMaan）", ""),
+    ServiceSetting("ttsVoice", "Azure 音色（留空跟随对话语言）", ""),
 )
-
-internal fun migrateServiceSettings(saved: Map<String, String>): Map<String, String> {
-    if ("openaiAsrKey" in saved) return saved
-    val migrated = saved.toMutableMap()
-    fun moveFields(prefix: String, fields: List<String>) {
-        if (saved["${prefix}Mode"] != "openai") return
-        for (suffix in fields) {
-            val value = migrated.remove(prefix + suffix) ?: continue
-            migrated["openai" + prefix.replaceFirstChar { it.uppercase() } + suffix] = value
-        }
-    }
-    moveFields("asr", listOf("Key", "Url", "Model", "Language"))
-    moveFields("tts", listOf("Key", "Voice"))
-    return migrated
-}
 
 class ServiceException(message: String, val contextLimit: Boolean = false) : Exception(message)
 
 class Services(settings: Map<String, String>, private val diagnostic: (String) -> Unit = {}) {
     private val settings = settings.toMap()
+    private val language = ConversationLanguage.from(this.settings)
 
     val speechExtension: String
         get() = if (get("ttsMode") in setOf("deepseek", "bailian")) "wav" else "mp3"
@@ -212,7 +200,7 @@ class Services(settings: Map<String, String>, private val diagnostic: (String) -
         if (tools.isEmpty() || choice.optString("finish_reason") !in setOf("tool_calls", "stop")) {
             throw ServiceException("未请求或不完整的工具调用")
         }
-        if (calls.length() != 1) return@call ChatTurn.Reply("一次做一件事先，你想先做边样呀？")
+        if (calls.length() != 1) return@call ChatTurn.Reply(language.text("一次做一件事，你想先做哪件？", "一次做一件事先，你想先做边样呀？"))
         val invocation = calls.getJSONObject(0)
         val function = invocation.getJSONObject("function")
         val name = function.getString("name")
@@ -228,7 +216,7 @@ class Services(settings: Map<String, String>, private val diagnostic: (String) -
         if (text.length > MAX_TTS_CHARS) throw ServiceException("回复太长，暂时未能朗读")
         val audio = when (get("ttsMode")) {
             "deepseek" -> speakDeepSeek(text, context)
-            "bailian" -> speakBailian(text, context, ::get, diagnostic)
+            "bailian" -> speakBailian(text, context, language, ::get, diagnostic)
             "azure" -> speakAzure(text, required("ttsKey", "请家人设置语音合成密钥"), context)
             "openai" -> {
                 val key = required("openaiTtsKey", "请家人设置语音合成密钥")
@@ -267,7 +255,7 @@ class Services(settings: Map<String, String>, private val diagnostic: (String) -
         val message = JSONObject().put("role", "user").put("content", JSONArray().put(audioPart))
         val payload = JSONObject().put("model", get("asrModel").ifBlank { "qwen3-asr-flash" })
             .put("stream", false).put("messages", JSONArray().put(message))
-            .put("asr_options", JSONObject().put("language", get("asrLanguage").ifBlank { "yue" }))
+            .put("asr_options", JSONObject().put("language", get("asrLanguage").ifBlank { language.asrLanguage }))
         return completion(postJson(apiEndpoint(base, "/chat/completions"), key, payload, context) { diagnostic("语音识别 · $it") })
     }
 
@@ -289,7 +277,7 @@ class Services(settings: Map<String, String>, private val diagnostic: (String) -
         fields: Map<String, String>,
         context: CoroutineContext,
     ): String {
-        val boundary = "TingBan-${UUID.randomUUID()}"
+        val boundary = "HuaChangZai-${UUID.randomUUID()}"
         val body = ByteArrayOutputStream()
         for ((name, value) in fields) {
             body.write("--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value\r\n".toByteArray())
@@ -327,13 +315,13 @@ class Services(settings: Map<String, String>, private val diagnostic: (String) -
 
     private fun speakAzure(text: String, key: String, context: CoroutineContext): ByteArray {
         val region = get("ttsRegion")
-        val voice = get("ttsVoice").ifBlank { "zh-HK-HiuMaanNeural" }
+        val voice = get("ttsVoice").ifBlank { language.voicePresets("ttsVoice").keys.first() }
         if (!region.matches(Regex("[a-z0-9-]{1,40}")) || !voice.matches(Regex("[A-Za-z0-9-]{1,100}"))) {
             throw ServiceException("请家人检查 Azure 区域和音色")
         }
         val escaped = text.filter { it >= ' ' || it == '\n' || it == '\r' || it == '\t' }
             .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        val locale = if (voice.startsWith("yue-CN-")) "yue-CN" else "zh-HK"
+        val locale = azureVoiceLocale(voice, language)
         val ssml = "<speak version=\"1.0\" xmlns=\"http://www.w3.org/2001/10/synthesis\" xml:lang=\"$locale\">" +
             "<voice name=\"$voice\">$escaped</voice></speak>"
         return post(
@@ -431,7 +419,7 @@ internal fun post(
         connection.doOutput = true
         connection.setRequestProperty("Content-Type", contentType)
         connection.setRequestProperty("Accept", audioFormat ?: "application/json")
-        connection.setRequestProperty("User-Agent", "TingBan/0.1")
+        connection.setRequestProperty("User-Agent", "HuaChangZai/0.1")
         for ((name, value) in headers) connection.setRequestProperty(name, value)
         connection.setFixedLengthStreamingMode(body.size)
         connection.outputStream.use { output ->

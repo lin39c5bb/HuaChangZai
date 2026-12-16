@@ -1,4 +1,4 @@
-package com.tingban.app.memory
+package cn.huachangzai.app.memory
 
 import android.database.sqlite.SQLiteDatabase
 import android.util.Base64
@@ -18,7 +18,7 @@ private fun SQLiteDatabase.rankedEpisodes() = rawQuery(
         SELECT e.id, m.date, e.source, e.kind, e.title, e.detail, e.category
         FROM episodes e JOIN messages m ON m.id=e.source
         WHERE e.active=1 AND e.expires IS NULL AND (
-            e.kind IN ('remember','correct_memory','legacy') OR
+            e.kind IN ('remember','correct_memory') OR
             e.category='relation' OR
             coalesce(e.last_usage,e.source_updated_at,e.generated_at,0) >= CAST(strftime('%s','now') AS INTEGER) -
                 86400 * CASE e.category WHEN 'habit' THEN 365 WHEN 'preference' THEN 365

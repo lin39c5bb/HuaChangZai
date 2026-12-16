@@ -1,4 +1,4 @@
-package com.tingban.app.memory
+package cn.huachangzai.app.memory
 
 import android.database.sqlite.SQLiteDatabase
 

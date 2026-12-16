@@ -1,4 +1,4 @@
-package com.tingban.app
+package cn.huachangzai.app
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -20,9 +20,9 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import com.tingban.app.ui.TingBanHome
-import com.tingban.app.ui.TingBanSettings
-import com.tingban.app.ui.ActionConfirmation
+import cn.huachangzai.app.ui.HuaChangZaiHome
+import cn.huachangzai.app.ui.HuaChangZaiSettings
+import cn.huachangzai.app.ui.ActionConfirmation
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -57,11 +57,11 @@ class MainActivity : ComponentActivity() {
                         val screens = rememberSaveableStateHolder()
                         if (model.showSettings) {
                             BackHandler { model.closeSettings() }
-                            TingBanSettings(model.settingFields, model::saveSettings, model::closeSettings,
+                            HuaChangZaiSettings(model.settingFields, model::saveSettings, model::closeSettings,
                                 model.debug, busy = model.home.busy, error = model.settingsError ?: model.serviceError)
                         } else {
                             screens.SaveableStateProvider("home") {
-                                TingBanHome(model.home, ::toggleRecording, ::openCamera, model::replay,
+                                HuaChangZaiHome(model.home, ::toggleRecording, ::openCamera, model::replay,
                                     model::retry, model::openSettings, model::sendText)
                                 model.confirmation?.let { prompt ->
                                     if (!model.home.busy) ActionConfirmation(prompt) { accept ->

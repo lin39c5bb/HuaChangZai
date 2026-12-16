@@ -1,6 +1,7 @@
-package com.tingban.app.memory
+package cn.huachangzai.app.memory
 
 import android.database.sqlite.SQLiteDatabase
+import cn.huachangzai.app.ConversationLanguage
 
 internal fun SQLiteDatabase.addEpisode(
     title: String, detail: String, kind: String, sources: List<Long>, expires: String? = null,
@@ -60,8 +61,10 @@ private fun SQLiteDatabase.maskSource(source: Long, retained: String?) {
     }
 }
 
-internal suspend fun MemoryStore.revise(message: Long, operation: String, edit: MemoryEdit): String = transaction {
-    val clarify = "我未揾准嗰件事，讲多句系边件呀？"
+internal suspend fun MemoryStore.revise(
+    message: Long, operation: String, edit: MemoryEdit, language: ConversationLanguage,
+): String = transaction {
+    val clarify = language.text("我还没找到那件事，能再说一句是哪件吗？", "我未揾准嗰件事，讲多句系边件呀？")
     if (message != number("SELECT max(id) FROM messages WHERE role='user'")) return@transaction clarify
     if (operation != "forget_memory" && edit.detail.length !in 1..500) return@transaction clarify
     val episodes = mutableSetOf<Long>()
@@ -121,9 +124,9 @@ internal suspend fun MemoryStore.revise(message: Long, operation: String, edit: 
     // The request itself may repeat the obsolete value. Keep its replacement separately.
     hideTurn(message)
     val reply = when (operation) {
-        "remember" -> "好，我记低咗。"
-        "correct_memory" -> "好，我改好咗。"
-        else -> "好，嗰条记忆撤回咗，旧对话仲可以重听。"
+        "remember" -> language.text("好，我记下了。", "好，我记低咗。")
+        "correct_memory" -> language.text("好，我改好了。", "好，我改好咗。")
+        else -> language.text("好，那条记忆已撤回，以前的聊天还能重听。", "好，嗰条记忆撤回咗，旧对话仲可以重听。")
     }
     execSQL("INSERT INTO edits VALUES (?,?,?)", arrayOf(message, operation, reply))
     reply

@@ -1,4 +1,6 @@
-package com.tingban.app.services
+package cn.huachangzai.app.services
+
+import cn.huachangzai.app.ConversationLanguage
 
 import java.io.ByteArrayOutputStream
 import java.net.URI
@@ -24,6 +26,7 @@ private fun workspaceHost(address: String): String? {
 internal fun speakBailian(
     text: String,
     context: CoroutineContext,
+    language: ConversationLanguage,
     get: (String) -> String,
     diagnostic: (String) -> Unit,
 ): ByteArray {
@@ -38,7 +41,9 @@ internal fun speakBailian(
         throw ServiceException("请选择百炼朗读模型")
     }
     val endpoint = URI("https://$host" + if (qwen) QWEN_PATH else COSY_PATH)
-    val input = JSONObject().put("voice", get(if (qwen) "qwenVoice" else "cosyVoice"))
+    val voiceField = if (qwen) "qwenVoice" else "cosyVoice"
+    val voice = get(voiceField).ifBlank { language.voicePresets(voiceField).keys.first() }
+    val input = JSONObject().put("voice", voice)
     if (qwen) input.put("language_type", "Chinese")
     else input.put("format", "pcm").put("sample_rate", SAMPLE_RATE).put("rate", get("bailianRate").toDouble())
     val headers = mapOf("Authorization" to "Bearer $key", "X-DashScope-SSE" to "enable", "Accept" to "text/event-stream")

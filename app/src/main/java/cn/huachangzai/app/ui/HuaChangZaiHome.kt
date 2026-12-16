@@ -1,4 +1,4 @@
-package com.tingban.app.ui
+package cn.huachangzai.app.ui
 
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -86,7 +86,7 @@ data class HomeMessage(
     val audioPath: String? = null,
 )
 
-private val TingBanColors = lightColorScheme(
+private val HuaChangZaiColors = lightColorScheme(
     primary = Color(0xFF1F644F),
     onPrimary = Color.White,
     secondaryContainer = Color(0xFFE4EFE7),
@@ -102,13 +102,13 @@ private val TingBanColors = lightColorScheme(
 )
 
 @Composable
-internal fun TingBanTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = TingBanColors, content = content)
+internal fun HuaChangZaiTheme(content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = HuaChangZaiColors, content = content)
 }
 
 @Composable
 internal fun ActionConfirmation(prompt: String, decide: (Boolean) -> Unit) {
-    TingBanTheme {
+    HuaChangZaiTheme {
         AlertDialog(
             onDismissRequest = { decide(false) },
             text = { Text(prompt, style = MaterialTheme.typography.titleLarge) },
@@ -127,7 +127,7 @@ internal fun ActionConfirmation(prompt: String, decide: (Boolean) -> Unit) {
 }
 
 @Composable
-fun TingBanHome(
+fun HuaChangZaiHome(
     state: HomeState,
     onRecord: () -> Unit,
     onPhoto: () -> Unit,
@@ -144,7 +144,7 @@ fun TingBanHome(
         typing = false
     }
     BackHandler(enabled = typing) { closeEditor() }
-    TingBanTheme {
+    HuaChangZaiTheme {
         Scaffold(containerColor = MaterialTheme.colorScheme.background) { insets ->
             Column(Modifier.fillMaxSize().padding(insets).imePadding()) {
                 Row(
@@ -152,7 +152,7 @@ fun TingBanHome(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "听伴",
+                        "话常在",
                         modifier = Modifier.weight(1f).semantics { heading() },
                         style = MaterialTheme.typography.headlineMedium,
                     )
@@ -270,7 +270,7 @@ private fun MessageBubble(message: HomeMessage, canPlay: Boolean, onReplay: (Lon
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    if (message.assistant) "听伴" else "你",
+                    if (message.assistant) "话常在" else "你",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

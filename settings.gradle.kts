@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "TingBan"
+rootProject.name = "HuaChangZai"
 include(":app")

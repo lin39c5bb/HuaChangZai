@@ -1,4 +1,4 @@
-package com.tingban.app
+package cn.huachangzai.app
 
 import android.content.Context
 import android.media.AudioAttributes
@@ -20,7 +20,7 @@ internal class PhoneMedia(private val context: Context, private val onRecordingL
 
     init {
         localSpeech = TextToSpeech(context) { result ->
-            localSpeechReady = result == TextToSpeech.SUCCESS && selectOfflineVoice()
+            localSpeechReady = result == TextToSpeech.SUCCESS
         }
     }
 
@@ -114,16 +114,17 @@ internal class PhoneMedia(private val context: Context, private val onRecordingL
         }
     }
 
-    fun announce(text: String) {
-        val result = if (localSpeechReady) localSpeech?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "tingban-status") else null
+    fun announce(text: String, language: ConversationLanguage) {
+        val result = offlineSpeech(language)?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "huachangzai-status")
         if (result != TextToSpeech.SUCCESS) tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 220)
     }
 
-    fun testOfflineVoice(text: String): String {
+    fun testOfflineVoice(text: String, language: ConversationLanguage): String {
         stopPlayback()
-        val engine = localSpeech ?: return "系统语音引擎不可用"
-        if (!localSpeechReady) return "离线粤语音色尚未就绪，请检查系统语音引擎和语音包。"
-        val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "tingban-test")
+        if (localSpeech == null) return "系统语音引擎不可用"
+        val engine = offlineSpeech(language)
+            ?: return "离线${language.label}音色尚未就绪，请检查系统语音引擎和语音包。"
+        val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "huachangzai-test")
         return if (result == TextToSpeech.SUCCESS) "已提交播放 · ${engine.voice?.name}" else "系统朗读失败"
     }
 
@@ -143,12 +144,18 @@ internal class PhoneMedia(private val context: Context, private val onRecordingL
         tone?.release()
     }
 
-    private fun selectOfflineVoice(): Boolean {
-        val speech = localSpeech ?: return false
-        val cantonese = speech.voices?.firstOrNull {
-            !it.isNetworkConnectionRequired &&
-                (it.locale.language == "yue" || (it.locale.language == "zh" && it.locale.country == "HK"))
-        } ?: return false
-        return speech.setVoice(cantonese) == TextToSpeech.SUCCESS
+    private fun offlineSpeech(language: ConversationLanguage): TextToSpeech? {
+        val speech = localSpeech?.takeIf { localSpeechReady } ?: return null
+        val voice = speech.voices?.firstOrNull {
+            if (it.isNetworkConnectionRequired) return@firstOrNull false
+            val locale = it.locale
+            when (language) {
+                ConversationLanguage.MANDARIN -> locale.language == "cmn" ||
+                    (locale.language == "zh" && locale.country in setOf("CN", "TW", "SG", ""))
+                ConversationLanguage.CANTONESE -> locale.language == "yue" ||
+                    (locale.language == "zh" && locale.country == "HK")
+            }
+        } ?: return null
+        return speech.takeIf { it.voice == voice || it.setVoice(voice) == TextToSpeech.SUCCESS }
     }
 }

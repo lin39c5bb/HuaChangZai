@@ -1,4 +1,4 @@
-package com.tingban.app.ui
+package cn.huachangzai.app.ui
 
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -15,8 +15,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.font.FontFamily
-import com.tingban.app.DebugSession
-import com.tingban.app.DEFAULT_PROMPT
+import cn.huachangzai.app.DebugSession
+import cn.huachangzai.app.ConversationLanguage
+import cn.huachangzai.app.defaultPrompt
+import cn.huachangzai.app.services.voicePresets
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -96,7 +98,7 @@ private fun fieldsFor(section: String, mode: String?): List<String> = when (sect
 }
 
 @Composable
-internal fun TingBanSettings(
+internal fun HuaChangZaiSettings(
     values: List<SettingField>,
     onSave: (Map<String, String>) -> Unit,
     onBack: () -> Unit,
@@ -111,14 +113,17 @@ internal fun TingBanSettings(
     val enabled = !busy && !debug.busy && !debug.recording
     val modeKey = "${section}Mode"
     val mode = changes[modeKey]
-    val prompts = remember {
-        mutableStateMapOf("chat" to "用简体粤语讲句早晨。", "vision" to "请简短描述这张图片。",
-            "persona" to "今日去市场买咗条鱼，好贵呀，成四十几蚊。",
-            "memory" to "用一句简体中文概括最新安排。甲说星期三去饮茶，后来更正为星期五。",
-            "tts" to "早晨呀，今日想同我倾啲咩呀？")
-    }
-    val prompt = prompts[section].orEmpty()
-    TingBanTheme {
+    val language = ConversationLanguage.from(changes)
+    val defaultPrompts = mapOf(
+        "chat" to language.text("用普通话说句早上好。", "用简体粤语讲句早晨。"),
+        "vision" to language.text("请用普通话简短描述这张图片。", "请用粤语简短讲吓呢张相。"),
+        "persona" to language.text("今天去市场买鱼，一条要四十多块，真贵啊。", "今日去市场买咗条鱼，好贵呀，成四十几蚊。"),
+        "memory" to "用一句简体中文概括最新安排。甲说星期三去喝茶，后来更正为星期五。",
+        "tts" to language.text("早上好，今天想聊些什么？", "早晨呀，今日想同我倾啲咩呀？"),
+    )
+    val prompts = remember { mutableStateMapOf<String, String>() }
+    val prompt = prompts[section] ?: defaultPrompts[section].orEmpty()
+    HuaChangZaiTheme {
         Scaffold { insets ->
             Column(
                 modifier = Modifier.fillMaxSize().padding(insets).imePadding().padding(horizontal = 16.dp),
@@ -142,6 +147,18 @@ internal fun TingBanSettings(
                             if (debug.requests.isEmpty()) Text("暂无请求")
                             debug.requests.forEach { ResultPanel(it) }
                             return@Column
+                        }
+                        if (section == "chat") {
+                            Text("对话语言")
+                            Choices(ConversationLanguage.entries.associate { it.id to it.label }, language.id, enabled) {
+                                if (it != language.id) {
+                                    changes[ConversationLanguage.KEY] = it
+                                    for (test in listOf("chat", "persona", "preview", "vision", "asr", "tts")) {
+                                        debug.results.remove(test)
+                                    }
+                                }
+                            }
+                            Text("切换后，默认提示词和语音设置会随之调整，手动填写的配置会保留。")
                         }
                         if (section == "chat" || section == "vision" || section == "memory") {
                             ModelProviderMenu(enabled) { url ->
@@ -202,9 +219,14 @@ internal fun TingBanSettings(
                             )
                         }
                         if (section == "persona") {
-                            PromptEditor(changes, debug, enabled)
+                            PromptEditor(changes, debug, language, enabled)
                         }
-                        if (mode == "deepseek") Text("自动判断语种，支持粤语。官方地址可留空密钥，沿用 DeepSeek 对话密钥。")
+                        if (mode == "deepseek" && section == "asr") {
+                            Text("自动判断语种。官方地址可留空密钥，沿用 DeepSeek 对话密钥。")
+                        }
+                        if (mode == "deepseek" && section == "tts" && language == ConversationLanguage.CANTONESE) {
+                            Text("需要粤语发音时，可以选择百炼或 Azure 的粤语音色。")
+                        }
                         if (mode == "openai") Text("基础地址留空使用 https://api.openai.com/v1")
                         fieldsFor(section, mode).forEach { name ->
                             val field = values.first { it.key == name }
@@ -225,7 +247,7 @@ internal fun TingBanSettings(
                             )
                         }
                         if (section == "tts" && mode == "bailian") {
-                            BailianVoices(changes, enabled) { name, value ->
+                            BailianVoices(changes, language, enabled) { name, value ->
                                 changes[name] = value
                                 debug.results.remove("tts")
                             }
@@ -236,13 +258,7 @@ internal fun TingBanSettings(
                             }
                         }
                         if (section == "tts" && mode == "azure") {
-                            Text("粤语音色 · 大陆为简体，香港为繁体")
-                            Choices(mapOf(
-                                "yue-CN-XiaoMinNeural" to "大陆女声",
-                                "yue-CN-YunSongNeural" to "大陆男声",
-                                "zh-HK-HiuMaanNeural" to "香港女声",
-                                "zh-HK-WanLungNeural" to "香港男声",
-                            ), changes["ttsVoice"].orEmpty().ifBlank { "zh-HK-HiuMaanNeural" }, enabled) {
+                            VoiceChoices("ttsVoice", changes, language, enabled) {
                                 changes["ttsVoice"] = it
                             }
                         }
@@ -256,7 +272,7 @@ internal fun TingBanSettings(
                         if (section == "persona") Text("发送当前提示词、家人档案和测试文本，不附带历史对话。")
                         Text("按当前填写值调用，可能计费。测试内容不写入对话和记忆。",
                             style = MaterialTheme.typography.bodySmall)
-                        if (section in prompts) {
+                        if (section in defaultPrompts) {
                             OutlinedTextField(prompt, { prompts[section] = it }, Modifier.fillMaxWidth(),
                                 enabled = enabled, label = { Text("测试文本") }, maxLines = 4)
                         }
@@ -266,7 +282,7 @@ internal fun TingBanSettings(
                             debug.results["summary"]?.let { ResultPanel(it) }
                             Text("本地诊断", style = MaterialTheme.typography.titleLarge)
                         }
-                        TestActions(section, debug, prompt, enabled) { debug.test(section, changes.toMap(), prompt) }
+                        TestActions(section, debug, prompt, language, enabled) { debug.test(section, changes.toMap(), prompt) }
                         debug.results[section]?.let { ResultPanel(it) }
                     }
                 }
@@ -296,7 +312,9 @@ private fun ModelProviderMenu(enabled: Boolean, select: (String) -> Unit) {
 }
 
 @Composable
-private fun BailianVoices(values: Map<String, String>, enabled: Boolean, change: (String, String) -> Unit) {
+private fun BailianVoices(
+    values: Map<String, String>, language: ConversationLanguage, enabled: Boolean, change: (String, String) -> Unit,
+) {
     Text("已配置北京百炼识别时，上面两项都可留空。密钥需有朗读模型权限。")
     Text("朗读模型")
     val model = values["bailianModel"]
@@ -305,26 +323,32 @@ private fun BailianVoices(values: Map<String, String>, enabled: Boolean, change:
         "cosyvoice-v3-plus" to "CosyVoice V3 Plus",
         "qwen3-tts-flash" to "Qwen3-TTS Flash",
     ), model, enabled) { change("bailianModel", it) }
-    Text("粤语音色")
     val qwen = model == "qwen3-tts-flash"
-    if (qwen) {
-        Choices(mapOf("Kiki" to "阿清 · 女声", "Rocky" to "阿强 · 男声"), values["qwenVoice"], enabled) {
-            change("qwenVoice", it)
-        }
-    } else {
-        Choices(mapOf(
-            "longjiaxin_v3" to "龙嘉欣 · 优雅女声",
-            "longjiayi_v3" to "龙嘉怡 · 知性女声",
-            "longanyue_v3" to "龙安粤 · 活泼男声",
-        ), values["cosyVoice"], enabled) { change("cosyVoice", it) }
-    }
+    val field = if (qwen) "qwenVoice" else "cosyVoice"
+    OutlinedTextField(
+        value = values[field].orEmpty(), onValueChange = { change(field, it) },
+        label = { Text("音色 ID（留空跟随对话语言）") },
+        enabled = enabled, singleLine = true, modifier = Modifier.fillMaxWidth(),
+    )
+    VoiceChoices(field, values, language, enabled) { change(field, it) }
     Text(if (qwen) "语速（手机播放时调整）" else "语速（合成时调整）")
     Choices(listOf("0.75", "0.9", "1.0", "1.1", "1.25").associateWith { "$it×" },
         values["bailianRate"], enabled) { change("bailianRate", it) }
 }
 
 @Composable
-private fun PromptEditor(changes: MutableMap<String, String>, debug: DebugSession, enabled: Boolean) {
+private fun VoiceChoices(
+    field: String, values: Map<String, String>, language: ConversationLanguage, enabled: Boolean, choose: (String) -> Unit,
+) {
+    val presets = language.voicePresets(field)
+    Text(language.label + "音色")
+    Choices(mapOf("" to "默认 · " + presets.values.first()) + presets, values[field]?.trim(), enabled, choose)
+}
+
+@Composable
+private fun PromptEditor(
+    changes: MutableMap<String, String>, debug: DebugSession, language: ConversationLanguage, enabled: Boolean,
+) {
     fun update(field: String, value: String) {
         changes[field] = value
         debug.results.remove("preview")
@@ -334,9 +358,10 @@ private fun PromptEditor(changes: MutableMap<String, String>, debug: DebugSessio
         value = changes.getValue("systemPrompt"),
         onValueChange = { update("systemPrompt", it) },
         label = { Text("系统提示词（留空使用默认）") },
+        placeholder = { Text(language.defaultPrompt()) },
         enabled = enabled, minLines = 5, maxLines = 10, modifier = Modifier.fillMaxWidth(),
     )
-    TextButton({ update("systemPrompt", DEFAULT_PROMPT) }, enabled = enabled) { Text("恢复默认提示词") }
+    TextButton({ update("systemPrompt", "") }, enabled = enabled) { Text("恢复默认提示词") }
     OutlinedTextField(
         value = changes.getValue("profile"),
         onValueChange = { update("profile", it) },
@@ -390,7 +415,9 @@ private fun Choices(options: Map<String, String>, selected: String?, enabled: Bo
 }
 
 @Composable
-private fun TestActions(section: String, debug: DebugSession, prompt: String, enabled: Boolean, run: () -> Unit) {
+private fun TestActions(
+    section: String, debug: DebugSession, prompt: String, language: ConversationLanguage, enabled: Boolean, run: () -> Unit,
+) {
     val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) debug.toggleRecording() else debug.results["asr"] = "请允许使用麦克风。"
     }
@@ -414,7 +441,7 @@ private fun TestActions(section: String, debug: DebugSession, prompt: String, en
         }
     }
     if (section == "tts") {
-        OutlinedButton({ debug.offline(prompt) }, enabled = enabled && prompt.isNotBlank()) { Text("试听系统离线粤语") }
+        OutlinedButton({ debug.offline(prompt, language) }, enabled = enabled && prompt.isNotBlank()) { Text("试听系统离线" + language.label) }
     }
     val ready = when (section) {
         "asr" -> debug.sample != null

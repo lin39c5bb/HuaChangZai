@@ -1,4 +1,4 @@
-package com.tingban.app.memory
+package cn.huachangzai.app.memory
 
 private val leakedDate = Regex("""^\s*[（(]发言日期\s*[:：]?\s*\d{4}-\d{2}-\d{2}[）)]\s*""")
 

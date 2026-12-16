@@ -1,4 +1,4 @@
-package com.tingban.app
+package cn.huachangzai.app
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
@@ -82,15 +82,15 @@ private fun JSONObject.localTime(key: String, zone: ZoneId): ZonedDateTime? {
     return ZonedDateTime.ofStrict(local, offset, zone)
 }
 
-private fun timerDuration(seconds: Int): String = buildString {
-    if (seconds >= 3600) append("${seconds / 3600}个钟")
+private fun timerDuration(seconds: Int, language: ConversationLanguage): String = buildString {
+    if (seconds >= 3600) append("${seconds / 3600}${language.text("小时", "个钟")}")
     if (seconds / 60 % 60 != 0) append("${seconds / 60 % 60}分钟")
     if (seconds % 60 != 0) append("${seconds % 60}秒")
 }
 
 private data class AndroidAction(val intent: Intent, val prompt: String, val reply: String)
 
-private fun prepareAction(name: String, arguments: JSONObject): AndroidAction? {
+private fun prepareAction(name: String, arguments: JSONObject, language: ConversationLanguage): AndroidAction? {
     val schema = androidTools.firstOrNull { it.getJSONObject("function").getString("name") == name }
         ?: return null
     val fields = schema.getJSONObject("function").getJSONObject("parameters").getJSONObject("properties")
@@ -112,14 +112,14 @@ private fun prepareAction(name: String, arguments: JSONObject): AndroidAction? {
                 .putExtra(AlarmClock.EXTRA_HOUR, at.hour)
                 .putExtra(AlarmClock.EXTRA_MINUTES, at.minute)
             prompt = "设一次闹钟，${at.format(spokenTime)}响"
-            reply = "我请咗手机设${at.format(spokenTime)}嘅闹钟，仲未确认设好。"
+            reply = language.text("我已请手机设置${at.format(spokenTime)}的闹钟，还没确认设好。", "我请咗手机设${at.format(spokenTime)}嘅闹钟，仲未确认设好。")
         }
         "set_timer" -> {
             val seconds = arguments.opt("seconds") as? Int ?: return null
             if (seconds !in 1..86400) return null
             intent = Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, seconds)
-            prompt = "倒数${timerDuration(seconds)}"
-            reply = "我请咗手机$prompt，仲未确认开始咗。"
+            prompt = language.text("倒计时${timerDuration(seconds, language)}", "倒数${timerDuration(seconds, language)}")
+            reply = language.text("我已请手机$prompt，还没确认开始。", "我请咗手机$prompt，仲未确认开始咗。")
         }
         "add_calendar_event" -> {
             val title = (arguments.opt("title") as? String)?.trim().orEmpty()
@@ -136,8 +136,8 @@ private fun prepareAction(name: String, arguments: JSONObject): AndroidAction? {
                 intent.putExtra(CalendarContract.EXTRA_EVENT_END_TIME, end.toInstant().toEpochMilli())
                 period += "到${end.format(spokenTime)}"
             }
-            prompt = "喺日历记低，$period，$title。打开日历之后仲要揿保存。"
-            reply = "我请咗日历填好${start.format(spokenTime)}嘅日程，仲要喺日历揿保存。"
+            prompt = language.text("在日历里记下，$period，$title。打开日历后还要点保存。", "喺日历记低，$period，$title。打开日历之后仲要揿保存。")
+            reply = language.text("我已请日历填好${start.format(spokenTime)}的日程，还要在日历里点保存。", "我请咗日历填好${start.format(spokenTime)}嘅日程，仲要喺日历揿保存。")
             return AndroidAction(intent, prompt, reply)
         }
         else -> return null
@@ -151,19 +151,19 @@ private fun prepareAction(name: String, arguments: JSONObject): AndroidAction? {
     return AndroidAction(intent, "$prompt，${label.trim()}。", reply)
 }
 
-internal fun androidActionPrompt(name: String, arguments: JSONObject): String? =
-    prepareAction(name, arguments)?.prompt
+internal fun androidActionPrompt(name: String, arguments: JSONObject, language: ConversationLanguage): String? =
+    prepareAction(name, arguments, language)?.prompt
 
-internal fun runAndroidAction(activity: Activity, name: String, arguments: JSONObject): String {
-    if (activity.isFinishing || activity.isDestroyed) return "听伴已经关咗，未帮你设置。"
+internal fun runAndroidAction(activity: Activity, name: String, arguments: JSONObject, language: ConversationLanguage): String {
+    if (activity.isFinishing || activity.isDestroyed) return language.text("话常在已经关闭，还没帮你设置。", "话常在已经关咗，未帮你设置。")
     // The requested time may have passed while waiting for confirmation.
-    val action = prepareAction(name, arguments) ?: return "时间或者内容唔啱，未设到。请再讲一次。"
+    val action = prepareAction(name, arguments, language) ?: return language.text("时间或内容不合适，还没设置。请再说一次。", "时间或者内容唔啱，未设到。请再讲一次。")
     return try {
         activity.startActivity(action.intent)
         action.reply
     } catch (_: ActivityNotFoundException) {
-        if (name == "add_calendar_event") "手机揾唔到可以加日程嘅日历，未记到。" else "手机揾唔到可以帮手嘅时钟，未设到。"
+        if (name == "add_calendar_event") language.text("手机找不到可以添加日程的日历，还没记下。", "手机揾唔到可以加日程嘅日历，未记到。") else language.text("手机找不到可用的时钟应用，还没设置。", "手机揾唔到可以帮手嘅时钟，未设到。")
     } catch (_: SecurityException) {
-        "手机唔俾听伴做呢个操作，未设到。"
+        language.text("手机没允许这个操作，还没设置。", "手机唔俾话常在做呢个操作，未设到。")
     }
 }

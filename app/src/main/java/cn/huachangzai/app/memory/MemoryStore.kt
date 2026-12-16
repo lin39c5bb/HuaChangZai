@@ -1,4 +1,4 @@
-package com.tingban.app.memory
+package cn.huachangzai.app.memory
 
 import android.content.Context
 import android.database.Cursor
@@ -6,7 +6,6 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import java.text.Normalizer
 import java.time.LocalDate
 
@@ -41,14 +40,7 @@ internal fun SQLiteDatabase.progress() = rawQuery(
         it.getLong(5), it.getString(6), it.getLong(7), it.getInt(8) != 0, it.getInt(9) != 0, it.getLong(10))
 }
 
-internal fun Cursor.asMessage(): ChatMessage {
-    val role = getString(1)
-    val original = getString(2)
-    val text = if (role == "assistant") original.replyBody().ifBlank { "嗰次冇收到完整答复。" } else original
-    // Legacy audio may contain the spoken prefix. Replay regenerates it from the clean text.
-    val audio = getString(4)?.takeIf { text == original || it.substringAfterLast('/').startsWith("speech-") }
-    return ChatMessage(getLong(0), role, text, getString(3), audio, getString(5))
-}
+internal fun Cursor.asMessage() = ChatMessage(getLong(0), getString(1), getString(2), getString(3), getString(4), getString(5))
 
 internal const val MESSAGE_COLUMNS = "id, role, body, photo, audio, date"
 
@@ -57,78 +49,31 @@ internal fun SQLiteDatabase.range(after: Long, through: Long = Long.MAX_VALUE): 
     arrayOf(after.toString(), through.toString())
 ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.asMessage()) } }
 
-class MemoryStore(context: Context) : SQLiteOpenHelper(context.applicationContext, "tingban.db", null, 4) {
+class MemoryStore(context: Context) : SQLiteOpenHelper(context.applicationContext, "huachangzai.db", null, 1) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL, body TEXT NOT NULL, photo TEXT, audio TEXT, date TEXT NOT NULL)")
-        db.execSQL("CREATE TABLE memory (id INTEGER PRIMARY KEY CHECK (id = 1), generation INTEGER NOT NULL, cutoff INTEGER NOT NULL, summarized INTEGER NOT NULL, extracted INTEGER NOT NULL, summary TEXT NOT NULL, facts TEXT NOT NULL)")
-        db.execSQL("INSERT INTO memory VALUES (1, 0, 0, 0, 0, '', '[]')")
-        onUpgrade(db, 1, 4)
-    }
-
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..3 && newVersion == 4)
-        if (oldVersion < 3) upgradeToThree(db, oldVersion)
-        db.execSQL("ALTER TABLE episodes ADD COLUMN category TEXT NOT NULL DEFAULT 'event'")
-        db.execSQL("ALTER TABLE episodes ADD COLUMN hits INTEGER NOT NULL DEFAULT 0")
-        db.execSQL("ALTER TABLE episodes ADD COLUMN last_hit_message INTEGER")
-        db.execSQL("ALTER TABLE episodes ADD COLUMN revision_group INTEGER")
-        db.execSQL("ALTER TABLE episodes ADD COLUMN superseded_by INTEGER")
-        db.execSQL("ALTER TABLE episodes ADD COLUMN retired_reason TEXT")
-        db.execSQL("ALTER TABLE episodes ADD COLUMN retired_at INTEGER")
-        db.execSQL("ALTER TABLE memory ADD COLUMN summary_dirty INTEGER NOT NULL DEFAULT 0")
-        db.execSQL("ALTER TABLE memory ADD COLUMN overview_dirty INTEGER NOT NULL DEFAULT 0")
-        db.execSQL("ALTER TABLE memory ADD COLUMN extraction_target INTEGER NOT NULL DEFAULT 0")
-        db.execSQL("ALTER TABLE memory ADD COLUMN last_extraction INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("""CREATE TABLE memory (id INTEGER PRIMARY KEY CHECK (id = 1), generation INTEGER NOT NULL DEFAULT 0,
+            cutoff INTEGER NOT NULL DEFAULT 0, summarized INTEGER NOT NULL DEFAULT 0, extracted INTEGER NOT NULL DEFAULT 0,
+            summary TEXT NOT NULL DEFAULT '', target INTEGER NOT NULL DEFAULT 0, overview TEXT NOT NULL DEFAULT '',
+            indexed_id INTEGER NOT NULL DEFAULT 0, overview_hash TEXT NOT NULL DEFAULT '',
+            summary_dirty INTEGER NOT NULL DEFAULT 0, overview_dirty INTEGER NOT NULL DEFAULT 0,
+            extraction_target INTEGER NOT NULL DEFAULT 0, last_extraction INTEGER NOT NULL DEFAULT 0)""")
+        db.execSQL("INSERT INTO memory (id) VALUES (1)")
+        db.execSQL("ALTER TABLE messages ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
         db.execSQL("ALTER TABLE messages ADD COLUMN created_at INTEGER")
+        db.execSQL("CREATE TABLE episodes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, detail TEXT NOT NULL, kind TEXT NOT NULL, source INTEGER NOT NULL, expires TEXT, active INTEGER NOT NULL DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0, generated_at INTEGER, source_updated_at INTEGER, last_usage INTEGER, last_used_message INTEGER, category TEXT NOT NULL DEFAULT 'event', hits INTEGER NOT NULL DEFAULT 0, last_hit_message INTEGER, revision_group INTEGER, superseded_by INTEGER, retired_reason TEXT, retired_at INTEGER)")
+        db.execSQL("CREATE TABLE evidence (episode INTEGER, message INTEGER, PRIMARY KEY (episode, message))")
+        db.execSQL("CREATE INDEX evidence_message ON evidence(message)")
+        db.execSQL("CREATE TABLE edits (message INTEGER PRIMARY KEY, operation TEXT NOT NULL, reply TEXT NOT NULL)")
         db.execSQL("CREATE TABLE message_redactions(message_id INTEGER PRIMARY KEY, visible_text TEXT NOT NULL)")
         db.execSQL("""CREATE VIEW visible_messages AS SELECT m.id, m.role, coalesce(r.visible_text,m.body) AS body,
             CASE WHEN r.message_id IS NULL THEN m.photo END AS photo, m.audio, m.date, m.created_at
             FROM messages m LEFT JOIN message_redactions r ON r.message_id=m.id
             WHERE m.hidden=0 AND m.id > (SELECT cutoff FROM memory)""")
-        if (oldVersion == 1) importFacts(db)
-        db.execSQL("UPDATE memory SET last_extraction=strftime('%s','now'), overview_dirty=(overview='' AND EXISTS(SELECT 1 FROM episodes WHERE active=1)), summary_dirty=(summary='' AND summarized>cutoff)")
-        val overview = db.progress().overview
-        db.execSQL("UPDATE memory SET overview=?", arrayOf(overview.fitOverview(DEFAULT_BUDGET)))
     }
 
-    private fun upgradeToThree(db: SQLiteDatabase, oldVersion: Int) {
-        if (oldVersion == 1) createEpisodes(db)
-        db.execSQL("ALTER TABLE episodes ADD COLUMN generated_at INTEGER")
-        db.execSQL("ALTER TABLE episodes ADD COLUMN source_updated_at INTEGER")
-        db.execSQL("ALTER TABLE episodes ADD COLUMN last_usage INTEGER")
-        db.execSQL("ALTER TABLE episodes ADD COLUMN last_used_message INTEGER")
-        db.execSQL("ALTER TABLE memory ADD COLUMN overview_hash TEXT NOT NULL DEFAULT ''")
-        // Legacy messages only recorded local calendar days. Exact generation and read times are unknown.
-        db.execSQL("""UPDATE episodes SET source_updated_at = (
-            SELECT CAST(strftime('%s', date, 'utc') AS INTEGER) FROM messages WHERE id=episodes.source)""")
-    }
-
-    private fun createEpisodes(db: SQLiteDatabase) {
-        db.execSQL("ALTER TABLE messages ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
-        db.execSQL("ALTER TABLE memory ADD COLUMN target INTEGER NOT NULL DEFAULT 0")
-        db.execSQL("ALTER TABLE memory ADD COLUMN overview TEXT NOT NULL DEFAULT ''")
-        db.execSQL("ALTER TABLE memory ADD COLUMN indexed_id INTEGER NOT NULL DEFAULT 0")
-        db.execSQL("""CREATE TABLE episodes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
-            detail TEXT NOT NULL, kind TEXT NOT NULL, source INTEGER NOT NULL, expires TEXT,
-            active INTEGER NOT NULL DEFAULT 1, uses INTEGER NOT NULL DEFAULT 0)""")
-        db.execSQL("CREATE TABLE evidence (episode INTEGER, message INTEGER, PRIMARY KEY (episode, message))")
-        db.execSQL("CREATE INDEX evidence_message ON evidence(message)")
-        db.execSQL("CREATE TABLE edits (message INTEGER PRIMARY KEY, operation TEXT NOT NULL, reply TEXT NOT NULL)")
-    }
-
-    private fun importFacts(db: SQLiteDatabase) {
-        val legacy = db.rawQuery("SELECT facts FROM memory", null).use {
-            it.moveToFirst()
-            JSONArray(it.getString(0))
-        }
-        for (index in 0 until legacy.length()) {
-            val fact = legacy.getJSONObject(index)
-            val source = fact.getLong("source")
-            db.addEpisode(fact.getString("key"), fact.getString("text"), "legacy", listOf(source),
-                if (fact.isNull("expires")) null else fact.getString("expires"))
-        }
-        // The v1 extractor could run ahead of compaction. Only process future compacted ranges.
-        db.execSQL("UPDATE memory SET facts = '[]', extracted = max(cutoff, summarized, extracted), summarized = max(cutoff, summarized)")
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        throw IllegalStateException("不支持旧版数据库，请重新安装话常在。")
     }
 
     internal suspend fun <T> transaction(block: SQLiteDatabase.() -> T): T = withContext(Dispatchers.IO) {
@@ -191,7 +136,7 @@ class MemoryStore(context: Context) : SQLiteOpenHelper(context.applicationContex
         val previous = if (!reference) null else rawQuery(
             "SELECT $MESSAGE_COLUMNS FROM visible_messages WHERE id > ? AND photo IS NOT NULL ORDER BY id DESC LIMIT 1",
             arrayOf(state.cutoff.toString())
-        ).use { if (it.moveToFirst()) it.asMessage().copy(text = "较早传过嘅相") else null }
+        ).use { if (it.moveToFirst()) it.asMessage().copy(text = "较早传过的照片") else null }
         val turns = history.turns()
         val remaining = budget - estimateTokens(notes) - estimateTokens(overview) - 256
         val kept = turns.recentTurns(remaining)

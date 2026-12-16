@@ -1,17 +1,10 @@
-package com.tingban.app.memory
+package cn.huachangzai.app.memory
 
 data class ChatContext @JvmOverloads constructor(val messages: List<ChatMessage>, val notes: String, val overview: String = "")
 
 enum class MemoryCommand { NONE, FORGOTTEN, NEED_SCOPE }
 
 internal const val DEFAULT_BUDGET = 65_536
-
-internal fun migrateBudget(saved: Map<String, String>): Map<String, String> {
-    if ("budget_unit" in saved) return saved
-    val previous = saved["context_budget"]?.toIntOrNull()
-    val threshold = if (previous == null || previous == 12_000) DEFAULT_BUDGET else previous
-    return saved + mapOf("context_budget" to threshold.toString(), "budget_unit" to "tokens")
-}
 
 // Conservative for short Cantonese messages. Providers can report actual prompt usage.
 internal fun estimateTokens(text: String): Int {

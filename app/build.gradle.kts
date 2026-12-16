@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "com.tingban.app"
+    namespace = "cn.huachangzai.app"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.tingban.app"
+        applicationId = "cn.huachangzai.app"
         minSdk = 28
         targetSdk = 35
         versionCode = 1

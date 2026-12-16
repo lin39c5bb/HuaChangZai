@@ -1,4 +1,4 @@
-package com.tingban.app
+package cn.huachangzai.app
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers

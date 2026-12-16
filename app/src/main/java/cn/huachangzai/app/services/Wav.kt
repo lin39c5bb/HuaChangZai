@@ -1,4 +1,4 @@
-package com.tingban.app.services
+package cn.huachangzai.app.services
 
 import android.media.AudioFormat
 import android.media.MediaCodec

@@ -1,4 +1,4 @@
-package com.tingban.app
+package cn.huachangzai.app
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
@@ -47,7 +47,7 @@ internal class SettingsStore(context: Context) {
     }
 
     private companion object {
-        const val KEY_NAME = "tingban_service_settings"
+        const val KEY_NAME = "huachangzai_service_settings"
         const val IV_SIZE = 12
     }
 }

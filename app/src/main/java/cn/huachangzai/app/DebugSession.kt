@@ -1,4 +1,4 @@
-package com.tingban.app
+package cn.huachangzai.app
 
 import android.content.Context
 import android.graphics.ImageDecoder
@@ -8,13 +8,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.tingban.app.memory.ChatContext
-import com.tingban.app.memory.ChatMessage
-import com.tingban.app.memory.MemoryStore
-import com.tingban.app.memory.search
-import com.tingban.app.services.ServiceException
-import com.tingban.app.services.ServiceMessage
-import com.tingban.app.services.Services
+import cn.huachangzai.app.memory.ChatContext
+import cn.huachangzai.app.memory.ChatMessage
+import cn.huachangzai.app.memory.MemoryStore
+import cn.huachangzai.app.memory.search
+import cn.huachangzai.app.services.ServiceException
+import cn.huachangzai.app.services.ServiceMessage
+import cn.huachangzai.app.services.Services
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -82,8 +82,8 @@ internal class DebugSession(
         sample?.let { media.play(it) { results["asr"] = "录音播放失败" } }
     }
 
-    fun offline(text: String) {
-        results["tts"] = media.testOfflineVoice(text)
+    fun offline(text: String, language: ConversationLanguage) {
+        results["tts"] = media.testOfflineVoice(text, language)
     }
 
     fun test(section: String, settings: Map<String, String>, text: String) {
@@ -106,7 +106,7 @@ internal class DebugSession(
                         services.chat(conversationMessages(settings + ("toolsMode" to "off"), sample), maxTokens = 700)
                     }
                     "preview" -> {
-                        val budget = settings["context_budget"]?.trim()?.toIntOrNull() ?: com.tingban.app.memory.DEFAULT_BUDGET
+                        val budget = settings["context_budget"]?.trim()?.toIntOrNull() ?: cn.huachangzai.app.memory.DEFAULT_BUDGET
                         val history = store.prepareContext(budget)
                         val preview = if (history.messages.lastOrNull()?.role == "user") history else {
                             history.copy(messages = history.messages + ChatMessage(0, "user", "（下一条消息占位，仅供预览）"))
