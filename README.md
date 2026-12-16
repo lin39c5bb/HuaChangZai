@@ -47,3 +47,7 @@ gradle :app:assembleDebug
 ## 许可
 
 话常在原创代码采用 **PolyForm Noncommercial License 1.0.0**，按条款允许非商业用途下的使用、修改和分发。第三方组件、天气和地名数据各自适用其上游条款。 [项目许可证](LICENSE) · [上游许可与致谢](THIRD_PARTY_NOTICES.md)
+
+## 致谢
+
+ 感谢 [LINUX DO](linux.do) 社区佬友的关注与反馈
