@@ -1,0 +1,97 @@
+package com.tingban.app.services
+
+import java.io.ByteArrayOutputStream
+import java.net.URI
+import java.util.Base64
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.ensureActive
+import org.json.JSONObject
+
+private const val COSY_PATH = "/api/v1/services/audio/tts/SpeechSynthesizer"
+private const val QWEN_PATH = "/api/v1/services/aigc/multimodal-generation/generation"
+private const val SAMPLE_RATE = 24_000
+
+private fun workspaceHost(address: String): String? {
+    val uri = runCatching { URI(address) }.getOrNull() ?: return null
+    val host = uri.host?.lowercase() ?: return null
+    if (uri.scheme != "https" || uri.port !in setOf(-1, 443) || uri.userInfo != null ||
+        uri.query != null || uri.fragment != null || uri.path.trimEnd('/') !in setOf(
+            "", "/compatible-mode/v1", "/compatible-mode/v1/chat/completions", COSY_PATH, QWEN_PATH
+        )) return null
+    return host.takeIf { it.matches(Regex("ws-[a-z0-9-]+\\.cn-beijing\\.maas\\.aliyuncs\\.com")) }
+}
+
+internal fun speakBailian(
+    text: String,
+    context: CoroutineContext,
+    get: (String) -> String,
+    diagnostic: (String) -> Unit,
+): ByteArray {
+    val recognitionHost = workspaceHost(get("asrUrl"))
+    val address = get("bailianTtsUrl").ifBlank { get("asrUrl") }
+    val host = workspaceHost(address) ?: throw ServiceException("请填写百炼北京工作空间的 HTTPS 地址")
+    val key = get("bailianTtsKey").ifBlank { if (host == recognitionHost) get("asrKey") else "" }
+    if (key.isBlank()) throw ServiceException("请填写百炼朗读密钥，或使用与识别相同的工作空间")
+    val model = get("bailianModel")
+    val qwen = model == "qwen3-tts-flash"
+    if (!qwen && model !in setOf("cosyvoice-v3-flash", "cosyvoice-v3-plus")) {
+        throw ServiceException("请选择百炼朗读模型")
+    }
+    val endpoint = URI("https://$host" + if (qwen) QWEN_PATH else COSY_PATH)
+    val input = JSONObject().put("voice", get(if (qwen) "qwenVoice" else "cosyVoice"))
+    if (qwen) input.put("language_type", "Chinese")
+    else input.put("format", "pcm").put("sample_rate", SAMPLE_RATE).put("rate", get("bailianRate").toDouble())
+    val headers = mapOf("Authorization" to "Bearer $key", "X-DashScope-SSE" to "enable", "Accept" to "text/event-stream")
+    val pcm = ByteArrayOutputStream()
+    for (part in speechParts(text)) {
+        val payload = JSONObject().put("model", model).put("input", input.put("text", part))
+        val response = post(endpoint, headers, "application/json", payload.toString().toByteArray(),
+            24 * 1024 * 1024, context, { diagnostic("百炼朗读 · $model · $it") })
+        appendSpeechEvents(response, pcm, context)
+    }
+    return monoPcm16Wav(pcm.toByteArray(), SAMPLE_RATE)
+}
+
+// Stay below the Qwen 600-character limit and prefer a natural pause.
+internal fun speechParts(text: String): Sequence<String> = sequence {
+    var start = 0
+    while (start < text.length) {
+        var end = minOf(start + 500, text.length)
+        if (end < text.length) {
+            val pause = text.lastIndexOfAny("。！？；，\n.!?".toCharArray(), end - 1)
+            if (pause >= start + 250) end = pause + 1
+            if (text[end - 1].isHighSurrogate()) end--
+        }
+        val part = text.substring(start, end)
+        if (part.isNotBlank()) yield(part)
+        start = end
+    }
+}
+
+private fun appendSpeechEvents(response: ByteArray, pcm: ByteArrayOutputStream, context: CoroutineContext) {
+    val before = pcm.size()
+    var finished = false
+    response.inputStream().bufferedReader().useLines { lines ->
+        for (line in lines) {
+            context.ensureActive()
+            if (!line.startsWith("data:")) continue
+            val data = line.substring(5).trim()
+            if (data == "[DONE]") break
+            val event = JSONObject(data)
+            val output = event.optJSONObject("output") ?: throw ServiceException("百炼合成失败，请检查模型权限和音色")
+            val encoded = output.optJSONObject("audio")?.opt("data") as? String
+            if (!encoded.isNullOrEmpty()) {
+                val chunk = Base64.getDecoder().decode(encoded)
+                if (pcm.size() + chunk.size > MAX_WAV_BYTES - 44) throw ServiceException("百炼朗读音频太长")
+                pcm.write(chunk)
+            }
+            if (output.optString("finish_reason") == "stop") {
+                finished = true
+                break
+            }
+        }
+    }
+    if (!finished || pcm.size() == before || pcm.size() % 2 != 0) {
+        throw ServiceException("百炼朗读音频不完整，请重试")
+    }
+}
