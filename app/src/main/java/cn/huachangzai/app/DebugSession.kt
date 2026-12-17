@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import cn.huachangzai.app.memory.ChatContext
 import cn.huachangzai.app.memory.ChatMessage
+import cn.huachangzai.app.memory.callDiagnostics
 import cn.huachangzai.app.memory.MemoryStore
 import cn.huachangzai.app.memory.search
 import cn.huachangzai.app.services.ServiceException
@@ -32,10 +33,21 @@ internal class DebugSession(
     private val media: PhoneMedia,
     private val store: MemoryStore,
     private val normalize: suspend (ImageDecoder.Source, File) -> File,
-    private val compactNow: suspend () -> String,
+    private val memoryAction: suspend (String) -> String,
 ) {
     val draft = mutableStateMapOf<String, String>()
     val results = mutableStateMapOf<String, String>()
+    var memoryRevision by mutableStateOf(0)
+        private set
+
+    suspend fun callDiagnostics(page: Int) = store.callDiagnostics(page)
+
+    fun invalidateMemory() {
+        memoryRevision++
+        results.remove("memory")
+        results.remove("preview")
+        results.remove("lookup")
+    }
     var requests by mutableStateOf(emptyList<String>())
         private set
     var busy by mutableStateOf(false)
@@ -119,10 +131,12 @@ internal class DebugSession(
                         }
                         conversationMessages(settings, preview).preview()
                     }
-                    "compact" -> {
-                        results.remove("memory")
-                        results.remove("preview")
-                        compactNow()
+                    "compact", "overview", "calls" -> {
+                        try {
+                            memoryAction(section)
+                        } finally {
+                            invalidateMemory()
+                        }
                     }
                     "vision" -> {
                         val source = ImageDecoder.createSource(context.contentResolver, requireNotNull(photo))

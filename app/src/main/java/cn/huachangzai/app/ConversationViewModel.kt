@@ -1,5 +1,10 @@
 package cn.huachangzai.app
 
+import android.content.Intent
+import android.media.AudioDeviceInfo
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.app.Activity
 import android.app.Application
 import android.graphics.Bitmap
@@ -16,6 +21,8 @@ import cn.huachangzai.app.memory.played
 import cn.huachangzai.app.memory.endCall
 import cn.huachangzai.app.memory.transcript
 import cn.huachangzai.app.memory.summarizeCalls
+import cn.huachangzai.app.memory.refreshOverview
+import cn.huachangzai.app.memory.CallReport
 import cn.huachangzai.app.memory.parseEdit
 import cn.huachangzai.app.memory.memoryTools
 import cn.huachangzai.app.memory.previousEdit
@@ -63,7 +70,7 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
     private val store = MemoryStore(application)
     private val settingsStore = SettingsStore(application)
     private val media = PhoneMedia(application, ::recordingLimit)
-    internal val debug = DebugSession(application, viewModelScope, media, store, ::normalizeImage, ::compactNow)
+    internal val debug = DebugSession(application, viewModelScope, media, store, ::normalizeImage, ::memoryAction)
     private val fields = serviceSettings.map { SettingField(it.key, it.label, it.default, it.secret) } +
         listOf(
             SettingField("context_budget", "自动压缩阈值（tokens）", DEFAULT_BUDGET.toString()),
@@ -73,6 +80,12 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
             SettingField("toolsMode", "模型工具调用", "auto"),
             SettingField("memoryToolsEnabled", "记忆工具", "true"),
             SettingField("lifeToolsEnabled", "生活工具", "true"),
+            SettingField("semantic", "语义判停", "auto"),
+            SettingField("streamCall", "通话流式播报", "true"),
+            SettingField("pause", "通话停顿", "PATIENT"),
+            SettingField("interrupt", "说话打断", "true"),
+            SettingField("background", "后台通话", "false"),
+            SettingField("silence", "通话静默", "90"),
             SettingField("weatherCity", "常住城市", ""),
         )
     private var settings by mutableStateOf(defaults())
@@ -92,7 +105,7 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
     private var memoryJob: Job? = null
     private var summaryJob: Job? = null
     private var summaryRequested = false
-    private var retryingSummary = false
+    private var summaryTimer: Job? = null
     private var maintenanceRequested = false
     private var idleJob: Job? = null
     private var learnedBudget: Int? = null
@@ -129,7 +142,7 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
                     showSettings = true
                     settingsError = "无法读取设置，请重新输入。"
                 }
-                report(language.text("打不开资料，请家人帮忙看看。", "开唔到资料，揾屋企人睇一睇啦。"))
+                report(VoiceCue.DATA.text(language))
             } finally {
                 initialized = true
                 home = home.copy(busy = takingPhoto)
@@ -141,10 +154,11 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
     fun setForeground(active: Boolean) {
         foreground = active
         if (active) {
-            deferredActionReply?.let { file -> media.play(file) { report(language.text("这段语音播不了。", "呢段声播唔到。")) } }
+            deferredActionReply?.let { file -> media.play(file) { report(VoiceCue.PLAY.text(language)) } }
             deferredActionReply = null
         }
         if (!active) {
+            if (backgroundRunning && callPhase != null) return
             hangUp()
             debug.pause()
             media.stopPlayback()
@@ -196,7 +210,7 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
                 configured = true
                 debug.close()
                 showSettings = false
-                report(language.text("设置好了。", "设置好喇。"), retry = pending != null)
+                report(VoiceCue.SAVED.text(language), retry = pending != null)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -219,7 +233,56 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
 
     internal var callPhase by mutableStateOf<CallPhase?>(null)
         private set
-    private val capture = CallCapture()
+    private val capture = CallCapture(application, debug::log)
+    internal val backgroundEnabled get() = settings["background"] == "true"
+    private val owner get() = application as VoiceApplication
+    private var backgroundRunning = false
+    private val audio = application.getSystemService(AudioManager::class.java)
+    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+        .setOnAudioFocusChangeListener { change -> if (change < 0) hangUp() }.build()
+    private var oldMode = AudioManager.MODE_NORMAL
+    private var speaker = false
+
+    internal fun backgroundUnavailable() {
+        backgroundRunning = false
+        debug.log("后台通话不可用，回退至前台")
+        if (!foreground) hangUp()
+    }
+
+    private val externalAudio = setOf(
+        AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+        AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_BLE_HEADSET,
+    )
+
+    @Suppress("DEPRECATION")
+    private fun openAudio() {
+        oldMode = audio.mode
+        speaker = audio.isSpeakerphoneOn
+        runCatching {
+            audio.mode = AudioManager.MODE_IN_COMMUNICATION
+            val external = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+                it.type in externalAudio
+            }
+            if (!external) audio.isSpeakerphoneOn = true
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun closeAudio() {
+        if (owner.currentCall === this) {
+            owner.currentCall = null
+            application.stopService(Intent(application, VoiceCallService::class.java))
+        }
+        backgroundRunning = false
+        audio.abandonAudioFocusRequest(focus)
+        runCatching {
+            audio.isSpeakerphoneOn = speaker
+            audio.mode = oldMode
+        }
+    }
     private var listening: Job? = null
     private var callRequest: Job? = null
 
@@ -236,7 +299,7 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
             try {
                 archive = store.transcript(session).map(::display)
             } catch (_: Exception) {
-                report("无法查看通话记录。", pending != null)
+                report(VoiceCue.ARCHIVE.text(language), pending != null)
             } finally {
                 home = home.copy(busy = false)
             }
@@ -252,21 +315,43 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
     internal fun startCall() {
         if (!foreground || home.recording || !prepareInput()) return
         media.stopPlayback()
+        if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            report(VoiceCue.MIC.text(language), pending != null)
+            return
+        }
+        openAudio()
+        if (backgroundEnabled) {
+            owner.currentCall = this
+            backgroundRunning = runCatching {
+                application.startForegroundService(Intent(application, VoiceCallService::class.java)) != null
+            }.getOrDefault(false)
+        }
         store.callStarted = System.currentTimeMillis() / 1000
         store.activeCall = java.util.UUID.randomUUID().toString()
-        listen()
+        callPhase = CallPhase.THINKING
+        media.cue(VoiceCue.HELLO, language) { listen(afterPlayback = true) }
     }
 
-    private fun listen(afterPlayback: Boolean = false) {
-        if (store.activeCall == null || !foreground) return
+    private fun listen(afterPlayback: Boolean = false, checked: Boolean = false) {
+        if (store.activeCall == null || (!foreground && !backgroundRunning)) return
         callPhase = CallPhase.LISTENING
         listening = viewModelScope.launch {
             if (afterPlayback) delay(250) // Let the speaker tail decay before opening the mic.
             var file: File? = null
             try {
-                val wav = capture.listen { callPhase = CallPhase.SPEECH }
+                val pause = Pause.entries.firstOrNull { it.name == settings["pause"] } ?: Pause.PATIENT
+                val timeout = if (checked) 15 else settings["silence"]?.toIntOrNull()?.coerceIn(30, 180) ?: 90
+                val semantic = when (settings["semantic"]) {
+                    "true" -> true
+                    "false" -> false
+                    else -> language == ConversationLanguage.MANDARIN
+                }
+                val wav = capture.listen(pause, timeout * 1000, semantic = semantic) { callPhase = CallPhase.SPEECH }
                 if (wav == null) {
-                    hangUp()
+                    if (checked) hangUp() else {
+                        callPhase = CallPhase.THINKING
+                        media.cue(VoiceCue.WAITING, language) { listen(afterPlayback = true, checked = true) }
+                    }
                     return@launch
                 }
                 val output = File.createTempFile("call-", ".wav", application.cacheDir)
@@ -281,10 +366,84 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
                 throw cancelled
             } catch (_: Exception) {
                 hangUp()
-                report(language.text("麦克风打不开，请家人帮忙看看。", "开唔到咪高峰，揾屋企人睇一睇啦。"), pending != null)
+                report(VoiceCue.MIC.text(language), pending != null)
             } finally {
                 file?.delete()
             }
+        }
+    }
+
+    private var output: CallOutput? = null
+    private var monitor: Job? = null
+    private var speakingOver = false
+    private var playbackEnded = false
+
+    private fun watchPlayback() {
+        if (callPhase == null) return
+        callPhase = CallPhase.PLAYING
+        playbackEnded = false
+        speakingOver = false
+        if (settings["interrupt"] == "false") return
+        monitor = viewModelScope.launch {
+            try {
+                while (!playbackEnded) {
+                    val wav = capture.listen(Pause.NORMAL, 90000, interrupt = true) {
+                        speakingOver = true
+                        output?.duck(true)
+                        media.duck(true)
+                    } ?: break
+                    val file = File.createTempFile("interrupt-", ".wav", application.cacheDir)
+                    val text = try {
+                        withContext(Dispatchers.IO) { file.writeBytes(wav) }
+                        Services(settings, debug::log).transcribe(file).trim()
+                    } finally {
+                        file.delete()
+                    }
+                    val words = text.filter { it.isLetterOrDigit() }
+                    if (words.isNotEmpty() && words !in acknowledgements) {
+                        monitor = null
+                        interruptPlayback(text.takeUnless { words in stopWords })
+                        return@launch
+                    }
+                    output?.duck(false)
+                    media.duck(false)
+                    speakingOver = false
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                debug.log("插话识别不可用 · " + error.javaClass.simpleName)
+            }
+            output?.duck(false)
+            media.duck(false)
+            speakingOver = false
+            if (playbackEnded) listen(afterPlayback = true)
+        }
+    }
+
+    private val acknowledgements = setOf("嗯", "嗯嗯", "哦", "哦哦", "啊", "好", "好呀", "系呀", "係呀", "系系系", "对", "对对", "是啊")
+    private val stopWords = setOf("停", "停下", "停一下", "别说了", "等一下", "等阵", "等陣", "等下", "咪住", "停一停", "唔使喇", "唔好喇")
+
+    private fun playbackDone() {
+        playbackEnded = true
+        if (speakingOver) return
+        monitor?.cancel()
+        listen(afterPlayback = true)
+    }
+
+    private fun interruptPlayback(text: String?) {
+        monitor?.cancel()
+        media.stopPlayback()
+        output?.stop()
+        callPhase = CallPhase.THINKING
+        val previous = callRequest
+        previous?.cancel()
+        listening = viewModelScope.launch {
+            previous?.join()
+            playbackWrite?.join()
+            if (callPhase != CallPhase.THINKING) return@launch
+            pending = null
+            if (text == null) listen(afterPlayback = true) else startNew(Request.Typed(text))
         }
     }
 
@@ -295,10 +454,7 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
                 callPhase = CallPhase.MUTED
             }
             CallPhase.MUTED -> listen()
-            CallPhase.PLAYING -> {
-                media.stopPlayback()
-                listen(afterPlayback = true)
-            }
+            CallPhase.PLAYING -> interruptPlayback(null)
             else -> Unit
         }
     }
@@ -307,9 +463,11 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
         if (callPhase == null) return
         listening?.cancel()
         listening = null
+        monitor?.cancel()
+        output?.stop()
         media.stopPlayback()
         callPhase = null
-        if (callRequest?.isActive == true) {
+        if (callRequest != null) {
             confirmation = null
             action = null
             home = home.copy(status = "正在结束通话…")
@@ -319,6 +477,10 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
 
     private fun finishCall(status: String = "通话已结束") {
         val session = store.activeCall ?: return
+        monitor?.cancel()
+        closeAudio()
+        viewModelScope.launch(Dispatchers.IO) { capture.close() }
+        if (foreground && status == "通话已结束" && confirmation == null) media.cue(VoiceCue.BYE, language)
         val ended = System.currentTimeMillis() / 1000
         callPhase = null
         // An unanswered call turn cannot be retried against the daily chat's context.
@@ -331,11 +493,12 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
                 store.endCall(session, ended)
                 showHistory(store.messages())
             } catch (_: Exception) {
-                report("未能刷新通话记录。", pending != null)
+                report(VoiceCue.REFRESH.text(language), pending != null)
             } finally {
                 store.liveSummary = null
                 store.activeCall = null
                 home = home.copy(busy = false)
+                scheduleIdleCheck()
                 summarizeCalls()
             }
         }
@@ -350,7 +513,7 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
             recordingTimer?.cancel()
             val output = media.finishRecording()
             home = home.copy(recording = false)
-            if (output == null) report(language.text("刚才那句没听清，可以再说一次吗？", "听唔到啱啱嗰句，可以讲多次吗？"), retry = pending != null)
+            if (output == null) report(VoiceCue.MISSED.text(language), retry = pending != null)
             else startNew(Request.Voice(output))
             return
         }
@@ -363,11 +526,11 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
                 if (home.recording) toggleRecording()
             }
         } catch (_: Exception) {
-            report(language.text("麦克风打不开，请家人帮忙看看。", "开唔到咪高峰，揾屋企人睇一睇啦。"), retry = pending != null)
+            report(VoiceCue.MIC.text(language), retry = pending != null)
         }
     }
 
-    fun missingMicrophone() = report(language.text("需要允许使用麦克风，我才能听到你说话。", "要开咪高峰嘅权限，我先听到你讲嘢。"), retry = pending != null)
+    fun missingMicrophone() = report(VoiceCue.PERMISSION.text(language), retry = pending != null)
 
     fun cameraOpened() {
         media.stopPlayback()
@@ -380,7 +543,7 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
         home = home.copy(busy = !initialized)
     }
 
-    fun cameraFailed() = report(language.text("打不开这张照片，可以再拍一次。", "开唔到张相，可以再影过。"), retry = pending != null)
+    fun cameraFailed() = report(VoiceCue.PHOTO.text(language), retry = pending != null)
 
     fun sendPhoto(file: File) {
         capturedPhoto?.delete()
@@ -405,12 +568,12 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
         val message = (archive ?: home.messages).firstOrNull { it.id == id && it.assistant } ?: return
         val file = message.audioPath?.let(::File)
         if (file?.isFile == true) {
-            media.play(file) { report(language.text("这段语音播不了。", "呢段声播唔到。"), retry = pending != null) }
+            media.play(file) { report(VoiceCue.PLAY.text(language), retry = pending != null) }
         } else if (configured && !home.busy) {
             if (pending == null || pending == Request.Speech(id, message.text)) {
                 submit(Request.Speech(id, message.text))
             } else {
-                report(language.text("还有一句没答完，可以先点「再试一次」。", "仲有一句未答完，可以先揿『再试一次』。"), retry = true)
+                report(VoiceCue.PENDING.text(language), retry = true)
             }
         }
     }
@@ -419,7 +582,7 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
         val text = input.trim()
         if (home.recording || text.isEmpty() || text.length > 6_000 || !prepareInput()) return false
         if (text.length > contextBudget() - 256) {
-            report(language.text("这段太长了，请分几段发。", "呢段太长喇，请分开几段发。"), retry = pending != null)
+            report(VoiceCue.LONG.text(language), retry = pending != null)
             return false
         }
         startNew(Request.Typed(text))
@@ -472,6 +635,11 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
                     is Request.Speech -> responseRequest
                     Request.Answer -> {
                         action = null
+                        if (inCall && settings["streamCall"] != "false" && services.pcmCalls) {
+                            val voice = CallOutput(viewModelScope, services, ::watchPlayback)
+                            output = voice
+                            services.onCallText = { voice.offer(it) }
+                        }
                         val response = answer(services).replyBody().ifBlank {
                             throw ServiceException("只收到日期标记，请重试")
                         }
@@ -490,24 +658,28 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
                 serviceError = null
                 report("")
             } catch (cancelled: CancellationException) {
+                if (inCall && pending == Request.Answer) preserveInterruptedReply()
                 if (inCall && pending is Request.Voice) {
                     (pending as Request.Voice).file.delete()
                     pending = null
                 }
+                if (inCall && pending is Request.Speech) pending = null
                 throw cancelled
             } catch (failure: Exception) {
                 if (inCall) callPhase = null
                 val error = failure as? ServiceException
                 serviceError = error?.message
-                val status = if (inCall && pending == Request.Answer) language.text("通话中断了，请再说一次。", "断咗线，请讲多次。")
-                    else if (error?.contextLimit == true) language.text("这句太长了，可以分几段说。", "嗰句太长喇，分开几段讲吖。")
-                    else if (pending is Request.Speech) language.text("回复暂时播不了，点「再试一次」吧。", "而家播唔到答复，揿『再试一次』吖。")
-                    else language.text("这次没成功，点「再试一次」吧。", "今次未做到，揿『再试一次』吖。")
+                val status = if (inCall && pending == Request.Answer) VoiceCue.DISCONNECTED.text(language)
+                    else if (error?.contextLimit == true) VoiceCue.LIMIT.text(language)
+                    else if (pending is Request.Speech) VoiceCue.REPLAY.text(language)
+                    else VoiceCue.RETRY.text(language)
                 callStatus = status
                 report(status, retry = true)
             } finally {
                 home = home.copy(busy = false)
                 if (inCall) {
+                    output?.stop()
+                    output = null
                     callRequest = null
                     if (callPhase == null || confirmation != null) {
                         finishCall(callStatus)
@@ -516,6 +688,21 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
             }
         }
         if (inCall && job.isActive) callRequest = job
+    }
+
+    private suspend fun preserveInterruptedReply() {
+        val playback = output ?: return
+        playback.stop()
+        val text = playback.generated
+        if (playback.played <= 0 || text.isBlank()) return
+        withContext(NonCancellable) {
+            try {
+                val reply = saveAnswer(text)
+                store.played(reply.id, playback.played, playback.duration, playback.heardChars)
+            } catch (_: Exception) {
+                debug.log("未能保存中断时的部分回复")
+            }
+        }
     }
 
     private suspend fun recordUser(text: String, photo: File? = null): Request {
@@ -671,13 +858,28 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
     }
 
     private suspend fun synthesize(services: Services, speech: Request.Speech, deferPlayback: Boolean) {
-        val file = withContext(Dispatchers.IO) {
+        suspend fun createAudio(suffix: String) = withContext(Dispatchers.IO) {
             val directory = File(application.filesDir, "media/replies").apply { mkdirs() }
-            File.createTempFile("speech-${speech.id}-", services.speechSuffix, directory)
+            File.createTempFile("speech-${speech.id}-", suffix, directory)
         }
+        var voice = output?.takeIf { confirmation == null }
+        var file = createAudio(if (voice == null) services.speechSuffix else services.callSuffix)
         var saved = false
         try {
-            services.speak(speech.text, file)
+            if (voice != null) {
+                voice.offer(speech.text, final = true)
+                try {
+                    voice.save(file)
+                } catch (error: ServiceException) {
+                    if (voice.played > 0 || error.httpCode !in setOf(400, 406, 415, 422)) throw error
+                    voice.stop()
+                    voice = null
+                    file.delete()
+                    file = createAudio(services.speechSuffix)
+                    debug.log("语音接口拒绝 PCM，回退整段合成")
+                    services.speak(speech.text, file)
+                }
+            } else services.speak(speech.text, file)
             check(file.length() > 0L)
             withContext(NonCancellable) {
                 store.setAudioPath(speech.id, file.absolutePath)
@@ -688,9 +890,11 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
             })
             archive = archive?.map { if (it.id == speech.id) it.copy(audioPath = file.absolutePath) else it }
             kotlin.coroutines.coroutineContext.ensureActive()
-            if (foreground && callPhase != null && confirmation == null) {
-                callPhase = CallPhase.PLAYING
-                media.play(file, onDone = { listen(afterPlayback = true) }, progress = { position, duration ->
+            if (voice != null) {
+                playbackDone()
+            } else if ((foreground || backgroundRunning) && callPhase != null && confirmation == null) {
+                watchPlayback()
+                media.play(file, onDone = ::playbackDone, progress = { position, duration ->
                     playbackWrite = viewModelScope.launch {
                         try {
                             store.played(speech.id, position, duration)
@@ -702,33 +906,60 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
                     }
                 }) {
                     hangUp()
-                    report(language.text("这段语音播不了。", "呢段声播唔到。"))
+                    report(VoiceCue.PLAY.text(language))
                 }
-            } else if (foreground) media.play(file) { report(language.text("这段语音播不了。", "呢段声播唔到。"), retry = pending != null) }
+            } else if (foreground) media.play(file) { report(VoiceCue.PLAY.text(language), retry = pending != null) }
             else if (deferPlayback) deferredActionReply = file
         } finally {
             if (!saved) file.delete()
+            voice?.let { playback ->
+                playback.stop()
+                withContext(NonCancellable) {
+                    store.played(speech.id, if (playback.complete) -1 else playback.played, playback.duration, playback.heardChars)
+                }
+            }
         }
     }
 
-    private suspend fun compactNow(): String {
+    private suspend fun memoryAction(action: String): String {
         if (!configured) return "请先保存记忆服务配置。"
         val services = Services(settings, debug::log)
-        return try {
-            store.compact(contextBudget(), manual = true) { generate(services, it) }
+        var requests = 0
+        val request: suspend (String) -> String = {
+            requests++
+            generate(services, it)
+        }
+        val result = try {
+            when (action) {
+                "overview" -> store.refreshOverview(contextBudget(), request)
+                "calls" -> {
+                    val report = store.summarizeCalls(contextBudget(), manual = true, generate = request)
+                    afterSummaries(report)
+                    report.describe()
+                }
+                "compact" -> store.compact(contextBudget(), manual = true, generate = request)
+                else -> error("Unknown memory action")
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
-            maintainMemory(services, initialDelay = 30_000L)
+            if (action == "compact") maintainMemory(services, initialDelay = 30_000L)
             throw error
         }
+        return "模型请求 $requests 次 · $result"
     }
 
     private fun maintainMemory(services: Services, initialDelay: Long = 0L) {
+        scheduleIdleCheck()
+        runMaintenance(services, initialDelay)
+    }
+
+    private fun scheduleIdleCheck() {
         idleJob?.cancel()
         idleJob = viewModelScope.launch {
             delay(30 * 60_000L)
-            runMaintenance(Services(settings, debug::log), 0L)
+            if (store.activeCall == null) runMaintenance(Services(settings, debug::log), 0L)
         }
-        runMaintenance(services, initialDelay)
     }
 
     private fun runMaintenance(services: Services, initialDelay: Long) {
@@ -766,32 +997,35 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
         home = home.copy(messages = history.map(::display))
     }
 
+    private suspend fun afterSummaries(report: CallReport) {
+        summaryTimer?.cancel()
+        if (report.retryAt > 0) {
+            summaryTimer = viewModelScope.launch {
+                delay((report.retryAt * 1000 - System.currentTimeMillis()).coerceAtLeast(1))
+                summarizeCalls()
+            }
+        }
+        if (report.completed > 0 || report.failures.isNotEmpty()) {
+            debug.log("通话整理 · " + report.describe())
+            debug.invalidateMemory()
+            if (report.completed > 0) scheduleIdleCheck()
+            refreshCallTitles()
+        }
+    }
+
     private fun summarizeCalls() {
         summaryRequested = true
-        if (retryingSummary) {
-            summaryJob?.cancel()
-            retryingSummary = false
-        }
         if (summaryJob?.isActive == true) return
         summaryJob = viewModelScope.launch {
             val services = Services(settings, debug::log)
-            var failures = 0
             while (summaryRequested) {
                 summaryRequested = false
                 try {
-                    store.summarizeCalls(contextBudget()) { generate(services, it) }
-                    refreshCallTitles()
-                    failures = 0
+                    afterSummaries(store.summarizeCalls(contextBudget()) { generate(services, it) })
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    debug.log("通话整理中断，已保留进度 · " + error.javaClass.simpleName)
-                    if (summaryRequested) continue
-                    if (++failures > 2) return@launch
-                    summaryRequested = true
-                    retryingSummary = true
-                    delay(if (failures == 1) 30_000L else 120_000L)
-                    retryingSummary = false
+                    debug.log("读取通话整理队列失败 · ${error.javaClass.simpleName}")
                 }
             }
         }
@@ -820,6 +1054,7 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
         session = message.session,
         date = message.date,
         callSeconds = message.callSeconds,
+        heard = message.heard,
         playedMs = message.playedMs,
         durationMs = message.durationMs,
     )

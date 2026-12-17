@@ -80,7 +80,7 @@ val serviceSettings = listOf(
     ServiceSetting("ttsVoice", "Azure 音色（留空跟随对话语言）", ""),
 )
 
-class ServiceException(message: String, val contextLimit: Boolean = false) : Exception(message)
+class ServiceException(message: String, val contextLimit: Boolean = false, val httpCode: Int? = null) : Exception(message)
 
 class Services(settings: Map<String, String>, private val diagnostic: (String) -> Unit = {}) {
     private val settings = settings.toMap()
@@ -124,6 +124,8 @@ class Services(settings: Map<String, String>, private val diagnostic: (String) -
 
     internal var promptTokens: Int = 0
         private set
+
+    internal var onCallText: ((String) -> Unit)? = null
 
     internal suspend fun chatTurn(
         messages: List<ServiceMessage>,
@@ -190,7 +192,24 @@ class Services(settings: Map<String, String>, private val diagnostic: (String) -
         if (endpoint.host.equals(DEEPSEEK_HOST, ignoreCase = true)) {
             payload.put("thinking", JSONObject().put("type", "disabled"))
         }
-        val response = postJson(endpoint, key, payload, context) { diagnostic("$operation · $it") }
+        val callback = onCallText?.takeIf { prefix == "chat" }
+        val response = if (callback == null) {
+            postJson(endpoint, key, payload, context) { diagnostic("$operation · $it") }
+        } else {
+            // A tool-enabled response may contain text before its tool arguments. Hold it until confirmed.
+            val stream = ChatStream { if (tools.isEmpty()) callback(it) }
+            payload.put("stream", true)
+            try {
+                val bytes = post(endpoint, mapOf("Authorization" to "Bearer $key", "Accept" to "text/event-stream"),
+                    "application/json", payload.toString().toByteArray(), MAX_JSON_BYTES, context,
+                    { diagnostic("通话 · $it") }, onChunk = stream.events::accept)
+                stream.result(bytes)
+            } catch (error: ServiceException) {
+                if (error.httpCode !in setOf(400, 406, 415, 422)) throw error
+                diagnostic("该接口拒绝流式请求，改用完整回复")
+                postJson(endpoint, key, payload.put("stream", false), context) { diagnostic("通话 · $it") }
+            }
+        }
         response.optJSONObject("usage")?.let { usage ->
             if (!memory && results.isEmpty()) promptTokens = usage.optInt("prompt_tokens", 0)
             val hits = usage.optLong("prompt_cache_hit_tokens", -1)
@@ -298,18 +317,39 @@ class Services(settings: Map<String, String>, private val diagnostic: (String) -
         return nonempty(JSONObject(response.toString(Charsets.UTF_8)).opt("text") as? String)
     }
 
-    private fun speakDeepSeek(text: String, context: CoroutineContext): ByteArray {
+    internal val pcmCalls get() = get("ttsMode") in setOf("deepseek", "bailian", "azure", "openai")
+    internal val callSuffix get() = if (speechSuffix.endsWith(".wav")) speechSuffix else ".wav"
+    internal val callRate get() = if (speechSuffix.startsWith(".qwen-")) get("bailianRate").toFloatOrNull() ?: 1f else 1f
+
+    internal suspend fun streamVoice(text: String, boundary: (Int, Int) -> Unit, consume: (ByteArray, Int) -> Unit) = call("通话朗读") { context ->
+        when (get("ttsMode")) {
+            "deepseek" -> speakDeepSeek(text, context, consume)
+            "azure" -> speakAzure(text, required("ttsKey", "请家人设置语音合成密钥"), context, consume)
+            "openai" -> {
+                val key = required("openaiTtsKey", "请家人设置语音合成密钥")
+                val payload = JSONObject().put("model", get("ttsModel")).put("voice", get("openaiTtsVoice").ifBlank { "coral" })
+                    .put("input", text).put("response_format", "pcm")
+                post(apiEndpoint(get("ttsUrl").ifBlank { OPENAI_BASE }, "/audio/speech"),
+                    mapOf("Authorization" to "Bearer $key"), "application/json", payload.toString().toByteArray(),
+                    MAX_WAV_BYTES, context, diagnostic, audioFormat = "audio/pcm", onChunk = consume)
+            }
+            else -> speakBailian(text, context, language, ::get, diagnostic, consume, boundary)
+        }
+        Unit
+    }
+
+    private fun speakDeepSeek(text: String, context: CoroutineContext, pcm: ((ByteArray, Int) -> Unit)? = null): ByteArray {
         val base = get("deepseekUrl").ifBlank { DEEPSEEK_BASE }
         val endpoint = apiEndpoint(base, "/tools/tts")
         val key = deepSeekKey(endpoint, "deepseekKey", "合成")
         val voice = get("deepseekVoice").ifBlank { "stella" }
         if (voice != "stella" && voice != "tide") throw ServiceException("请家人检查 DeepSeek 音色")
-        val body = JSONObject().put("text", text).put("voice_id", voice).put("format", "wav")
+        val body = JSONObject().put("text", text).put("voice_id", voice).put("format", if (pcm == null) "wav" else "pcm")
             .toString().toByteArray()
         if (body.size > 64 * 1024) throw ServiceException("回复太长，暂时未能朗读")
         return post(
             endpoint, mapOf("Authorization" to "Bearer $key"), "application/json", body,
-            MAX_WAV_BYTES, context, diagnostic, audioFormat = "audio/wav",
+            MAX_WAV_BYTES, context, diagnostic, audioFormat = if (pcm == null) "audio/wav" else "audio/pcm", onChunk = pcm,
         )
     }
 
@@ -318,7 +358,7 @@ class Services(settings: Map<String, String>, private val diagnostic: (String) -
         if (endpoint.isOfficialDeepSeek() && chatEndpoint?.isOfficialDeepSeek() == true) get("chatKey") else ""
     }.ifBlank { throw ServiceException("请家人设置 DeepSeek 语音${operation}密钥") }
 
-    private fun speakAzure(text: String, key: String, context: CoroutineContext): ByteArray {
+    private fun speakAzure(text: String, key: String, context: CoroutineContext, pcm: ((ByteArray, Int) -> Unit)? = null): ByteArray {
         val region = get("ttsRegion")
         val voice = get("ttsVoice").ifBlank { language.voicePresets("ttsVoice").keys.first() }
         if (!region.matches(Regex("[a-z0-9-]{1,40}")) || !voice.matches(Regex("[A-Za-z0-9-]{1,100}"))) {
@@ -331,8 +371,9 @@ class Services(settings: Map<String, String>, private val diagnostic: (String) -
             "<voice name=\"$voice\">$escaped</voice></speak>"
         return post(
             URI("https://$region.tts.speech.microsoft.com/cognitiveservices/v1"),
-            mapOf("Ocp-Apim-Subscription-Key" to key, "X-Microsoft-OutputFormat" to "audio-24khz-48kbitrate-mono-mp3"),
-            "application/ssml+xml", ssml.toByteArray(), MAX_MP3_BYTES, context, diagnostic, audioFormat = "audio/mpeg",
+            mapOf("Ocp-Apim-Subscription-Key" to key, "X-Microsoft-OutputFormat" to if (pcm == null) "audio-24khz-48kbitrate-mono-mp3" else "raw-24khz-16bit-mono-pcm"),
+            "application/ssml+xml", ssml.toByteArray(), MAX_WAV_BYTES, context, diagnostic,
+            audioFormat = if (pcm == null) "audio/mpeg" else "audio/pcm", onChunk = pcm,
         )
     }
 
@@ -406,6 +447,7 @@ internal fun post(
     context: CoroutineContext,
     diagnostic: (String) -> Unit,
     audioFormat: String? = null,
+    onChunk: ((ByteArray, Int) -> Unit)? = null,
 ): ByteArray {
     val started = System.nanoTime()
     var activeConnection: HttpURLConnection? = null
@@ -424,7 +466,7 @@ internal fun post(
         connection.doOutput = true
         connection.setRequestProperty("Content-Type", contentType)
         connection.setRequestProperty("Accept", audioFormat ?: "application/json")
-        connection.setRequestProperty("User-Agent", "HuaChangZai/0.1")
+        connection.setRequestProperty("User-Agent", "HuaChangZai/0.2")
         for ((name, value) in headers) connection.setRequestProperty(name, value)
         connection.setFixedLengthStreamingMode(body.size)
         connection.outputStream.use { output ->
@@ -452,10 +494,13 @@ internal fun post(
                 429 -> "服务忙或额度不足，请稍后再试（HTTP 429）"
                 in 300..399 -> "服务地址转向了其他位置，请家人核对 API 地址（HTTP $code）"
                 else -> "服务暂时未能处理，请家人检查设置（HTTP $code）"
-            })
+            }, httpCode = code)
         }
         if (audioFormat != null) {
             val responseType = connection.contentType.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
+            if (audioFormat == "audio/pcm" && responseType in setOf("audio/wav", "audio/mpeg", "audio/mp3", "audio/x-wav")) {
+                throw ServiceException("该服务未提供 PCM 音频，请关闭通话流式播报")
+            }
             if (!responseType.startsWith("audio/") && responseType != "application/octet-stream") {
                 failure = "invalid_audio"
                 throw ServiceException("语音服务未回传音频")
@@ -467,7 +512,7 @@ internal fun post(
             throw ServiceException("服务回传的内容太大")
         }
         val result = connection.inputStream.use { input ->
-            readLimited(input, responseLimit, "服务回传的内容太大", context, onBytes = { count ->
+            readLimited(input, responseLimit, "服务回传的内容太大", context, onChunk = onChunk, onBytes = { count ->
                 receivedBytes += count
                 if (receivedBytes > responseLimit) failure = "response_limit"
             }) {
@@ -562,6 +607,7 @@ private fun readLimited(
     error: String,
     context: CoroutineContext,
     onBytes: (Int) -> Unit = {},
+    onChunk: ((ByteArray, Int) -> Unit)? = null,
     checkTime: () -> Unit = {},
 ): ByteArray {
     val output = ByteArrayOutputStream()
@@ -573,6 +619,7 @@ private fun readLimited(
         if (count < 0) break
         onBytes(count)
         if (output.size() + count > limit) throw ServiceException(error)
+        onChunk?.invoke(buffer, count)
         output.write(buffer, 0, count)
     }
     return output.toByteArray()

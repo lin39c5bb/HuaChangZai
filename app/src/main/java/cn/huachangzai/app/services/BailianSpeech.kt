@@ -29,6 +29,8 @@ internal fun speakBailian(
     language: ConversationLanguage,
     get: (String) -> String,
     diagnostic: (String) -> Unit,
+    consume: ((ByteArray, Int) -> Unit)? = null,
+    boundary: ((Int, Int) -> Unit)? = null,
 ): ByteArray {
     val recognitionHost = workspaceHost(get("asrUrl"))
     val address = get("bailianTtsUrl").ifBlank { get("asrUrl") }
@@ -46,13 +48,46 @@ internal fun speakBailian(
     val input = JSONObject().put("voice", voice)
     if (qwen) input.put("language_type", "Chinese")
     else input.put("format", "pcm").put("sample_rate", SAMPLE_RATE).put("rate", get("bailianRate").toDouble())
+    if (!qwen && boundary != null) input.put("word_timestamp_enabled", true)
     val headers = mapOf("Authorization" to "Bearer $key", "X-DashScope-SSE" to "enable", "Accept" to "text/event-stream")
     val pcm = ByteArrayOutputStream()
+    var offset = 0
     for (part in speechParts(text)) {
+        var lastWord = 0
         val payload = JSONObject().put("model", model).put("input", input.put("text", part))
-        val response = post(endpoint, headers, "application/json", payload.toString().toByteArray(),
-            24 * 1024 * 1024, context, { diagnostic("百炼朗读 · $model · $it") })
-        appendSpeechEvents(response, pcm, context)
+        val before = pcm.size()
+        var finished = false
+        val events = EventLines { event ->
+            context.ensureActive()
+            val output = event.optJSONObject("output") ?: throw ServiceException("百炼合成失败，请检查模型权限和音色")
+            val words = output.optJSONObject("sentence")?.optJSONArray("words")
+            if (boundary != null && words != null) for (i in 0 until words.length()) {
+                val word = words.getJSONObject(i)
+                val start = word.optInt("begin_index", -1)
+                val end = word.optInt("end_index", -1)
+                val ms = word.optInt("end_time", -1)
+                // Normalized numbers and abbreviations do not always map to original indices.
+                if (start < lastWord || end <= start || end > part.length || ms !in 1..360000) continue
+                if (part.substring(start, end) != word.optString("text")) continue
+                boundary(before / 2 + ms * 24, offset + end)
+                lastWord = end
+            }
+            val encoded = output.optJSONObject("audio")?.opt("data") as? String
+            if (!encoded.isNullOrEmpty()) {
+                val chunk = Base64.getDecoder().decode(encoded)
+                if (pcm.size() + chunk.size > MAX_WAV_BYTES - 44) throw ServiceException("百炼朗读音频太长")
+                pcm.write(chunk)
+                consume?.invoke(chunk, chunk.size)
+            }
+            if (output.optString("finish_reason") == "stop") finished = true
+        }
+        post(endpoint, headers, "application/json", payload.toString().toByteArray(),
+            24 * 1024 * 1024, context, { diagnostic("百炼朗读 · $model · $it") }, onChunk = events::accept)
+        events.flush()
+        offset += part.length
+        if (!finished || pcm.size() == before || pcm.size() % 2 != 0) {
+            throw ServiceException("百炼朗读音频不完整，请重试")
+        }
     }
     return monoPcm16Wav(pcm.toByteArray(), SAMPLE_RATE)
 }
@@ -70,33 +105,5 @@ internal fun speechParts(text: String): Sequence<String> = sequence {
         val part = text.substring(start, end)
         if (part.isNotBlank()) yield(part)
         start = end
-    }
-}
-
-private fun appendSpeechEvents(response: ByteArray, pcm: ByteArrayOutputStream, context: CoroutineContext) {
-    val before = pcm.size()
-    var finished = false
-    response.inputStream().bufferedReader().useLines { lines ->
-        for (line in lines) {
-            context.ensureActive()
-            if (!line.startsWith("data:")) continue
-            val data = line.substring(5).trim()
-            if (data == "[DONE]") break
-            val event = JSONObject(data)
-            val output = event.optJSONObject("output") ?: throw ServiceException("百炼合成失败，请检查模型权限和音色")
-            val encoded = output.optJSONObject("audio")?.opt("data") as? String
-            if (!encoded.isNullOrEmpty()) {
-                val chunk = Base64.getDecoder().decode(encoded)
-                if (pcm.size() + chunk.size > MAX_WAV_BYTES - 44) throw ServiceException("百炼朗读音频太长")
-                pcm.write(chunk)
-            }
-            if (output.optString("finish_reason") == "stop") {
-                finished = true
-                break
-            }
-        }
-    }
-    if (!finished || pcm.size() == before || pcm.size() % 2 != 0) {
-        throw ServiceException("百炼朗读音频不完整，请重试")
     }
 }

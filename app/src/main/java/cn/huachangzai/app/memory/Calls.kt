@@ -4,16 +4,16 @@ import android.database.sqlite.SQLiteDatabase
 
 internal suspend fun MemoryStore.transcript(session: String): List<ChatMessage> = transaction {
     rawQuery("""SELECT m.id,m.role,m.body,m.photo,m.audio,datetime(m.created_at,'unixepoch','localtime'),
-        t.played_ms,t.duration_ms FROM messages m JOIN call_messages t ON m.id=t.message
+        t.heard,t.played_ms,t.duration_ms FROM messages m JOIN call_messages t ON m.id=t.message
         WHERE t.session=? ORDER BY m.id""", arrayOf(session)).use { rows ->
         buildList {
-            while (rows.moveToNext()) add(rows.asMessage().copy(playedMs = rows.getInt(6), durationMs = rows.getInt(7)))
+            while (rows.moveToNext()) add(rows.asMessage().copy(heard = rows.getInt(6), playedMs = rows.getInt(7), durationMs = rows.getInt(8)))
         }
     }
 }
 
-internal suspend fun MemoryStore.played(id: Long, position: Int, duration: Int) = transaction {
-    execSQL("UPDATE call_messages SET played_ms=?,duration_ms=? WHERE message=?", arrayOf(position, duration, id))
+internal suspend fun MemoryStore.played(id: Long, position: Int, duration: Int, heard: Int = 0) = transaction {
+    execSQL("UPDATE call_messages SET played_ms=?,duration_ms=?,heard=? WHERE message=?", arrayOf(position, duration, heard, id))
 }
 
 internal suspend fun MemoryStore.endCall(session: String, ended: Long) = transaction {
@@ -22,7 +22,7 @@ internal suspend fun MemoryStore.endCall(session: String, ended: Long) = transac
 
 // Preserve the full reply in the archive. Playback time cannot identify an exact word boundary.
 internal fun SQLiteDatabase.callContext(session: String, pendingOnly: Boolean = false): List<ChatMessage> =
-    rawQuery("""SELECT v.id,v.role,v.body,v.photo,v.audio,v.date,t.played_ms,t.duration_ms
+    rawQuery("""SELECT v.id,v.role,v.body,v.photo,v.audio,v.date,t.played_ms,t.duration_ms,t.heard
         FROM visible_messages v JOIN call_messages t ON v.id=t.message
         WHERE t.session=? AND (t.processed=0 OR ?='0') ORDER BY v.id""",
         arrayOf(session, if (pendingOnly) "1" else "0")).use { rows ->
@@ -30,9 +30,11 @@ internal fun SQLiteDatabase.callContext(session: String, pendingOnly: Boolean = 
             while (rows.moveToNext()) {
                 val message = rows.asMessage()
                 val position = rows.getInt(6)
-                val duration = rows.getInt(7)
                 add(if (message.role == "assistant" && position >= 0) {
-                    message.copy(text = "【这段回复只播放了 $position 毫秒，总长 $duration 毫秒，不能假定对方听完】" + message.text)
+                    val heard = rows.getInt(8)
+                    val heardText = message.text.take(heard)
+                    message.copy(text = if (heard > 0) "$heardText【播报被打断，后文未确认听到】"
+                        else "【回复仅播放了 $position 毫秒，未确认听到内容】")
                 } else message)
             }
         }

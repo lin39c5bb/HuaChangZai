@@ -11,6 +11,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.LaunchedEffect
+import cn.huachangzai.app.memory.CallDiagnostics
+import kotlinx.coroutines.CancellationException
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -209,6 +212,22 @@ internal fun HuaChangZaiSettings(
                             }
                         }
                         if (section == "chat") {
+                            Text("通话停顿")
+                            Choices(mapOf("QUICK" to "灵敏", "NORMAL" to "普通", "PATIENT" to "耐心"), changes["pause"], enabled) {
+                                changes["pause"] = it
+                            }
+                            Text("语义判停（自动时仅普通话开启）")
+                            Choices(mapOf("auto" to "自动", "true" to "开启", "false" to "关闭"), changes["semantic"], enabled) {
+                                changes["semantic"] = it
+                            }
+                            Text("静默多久后询问是否还在")
+                            Choices(mapOf("30" to "30 秒", "90" to "90 秒", "180" to "3 分钟"), changes["silence"], enabled) {
+                                changes["silence"] = it
+                            }
+                            for ((key, title) in mapOf("streamCall" to "通话流式播报", "interrupt" to "说话打断（需要回声消除）", "background" to "锁屏和切换应用后继续通话")) {
+                                Text(title)
+                                Choices(mapOf("true" to "开启", "false" to "关闭"), changes[key], enabled) { changes[key] = it }
+                            }
                             Text("模型工具调用")
                             Choices(mapOf("auto" to "仅 DeepSeek 官方", "on" to "开启", "off" to "关闭"),
                                 changes["toolsMode"], enabled) {
@@ -407,30 +426,67 @@ private fun PromptEditor(
 
 @Composable
 private fun CompactControls(debug: DebugSession, enabled: Boolean) {
-    var confirm by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     Text("默认 65536 tokens，自动压缩保留最近约 16K 原话。压缩时整理记忆。新增约 8K tokens 并空闲半小时，或满 7 天新增约 2K 时，也会调用记忆服务提取经历。更正和遗忘后自动重建，可能产生 API 费用。")
     OutlinedTextField(query, { query = it }, label = { Text("搜索本机记忆和原话") }, modifier = Modifier.fillMaxWidth())
     OutlinedButton({ debug.test("lookup", emptyMap(), query) }, enabled = enabled) { Text("查询记忆") }
     debug.results["lookup"]?.let { ResultPanel(it) }
-    OutlinedButton({ confirm = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
-        Text("立即压缩对话")
+    var page by remember { mutableStateOf(0) }
+    var calls by remember { mutableStateOf<CallDiagnostics?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(page, debug.memoryRevision) {
+        failed = false
+        try {
+            calls = debug.callDiagnostics(page)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            calls = null
+            failed = true
+        }
     }
-    if (confirm) {
+    val pending = calls?.pending
+    val actions = mapOf(
+        "compact" to "立即压缩日常对话",
+        "calls" to ("重试通话整理" + (pending?.let { "（$it）" } ?: "")),
+        "overview" to "刷新记忆总览",
+    )
+    for ((action, title) in actions) {
+        OutlinedButton({ confirm = action }, enabled = enabled && (action != "calls" || pending != 0L),
+            modifier = Modifier.fillMaxWidth()) { Text(title) }
+        debug.results[action]?.let { ResultPanel(it) }
+    }
+    confirm?.let { action ->
+        val description = when (action) {
+            "calls" -> "立即重试所有待整理的通话，包括已暂停重试的通话。只发送未处理的有效片段及已有衔接摘要。"
+            "overview" -> "根据现有经历重新评估总览。入选内容有变化时才请求模型。"
+            else -> "分批整理日常聊天，提取经历并更新总览。保留最近一轮和全部聊天记录。"
+        }
         AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text("压缩一批较早的对话？") },
-            text = { Text("将分批发送历史文本和摘要给已保存的记忆服务，提取经历并更新总览，可能多次计费。保留最近一轮和全部聊天记录。") },
+            onDismissRequest = { confirm = null },
+            title = { Text(actions.getValue(action)) },
+            text = { Text(description + "使用已保存的记忆服务，可能产生费用。") },
             confirmButton = {
                 TextButton({
-                    confirm = false
-                    debug.test("compact", emptyMap(), "")
-                }, enabled = enabled) { Text("立即压缩") }
+                    confirm = null
+                    debug.test(action, emptyMap(), "")
+                }, enabled = enabled) { Text("继续") }
             },
-            dismissButton = { TextButton({ confirm = false }) { Text("取消") } },
+            dismissButton = { TextButton({ confirm = null }) { Text("取消") } },
         )
     }
-    debug.results["compact"]?.let { ResultPanel(it) }
+    Text("通话整理记录", style = MaterialTheme.typography.titleLarge)
+    if (failed) Text("无法读取通话整理记录。")
+    calls?.let { data ->
+        ResultPanel(data.text.ifBlank { "暂无通话记录" })
+        if (data.page > 0 || data.hasNext) {
+            Row {
+                TextButton({ page = data.page - 1 }, enabled = data.page > 0) { Text("较新记录") }
+                TextButton({ page = data.page + 1 }, enabled = data.hasNext) { Text("较早记录") }
+            }
+        }
+    }
 }
 
 @Composable

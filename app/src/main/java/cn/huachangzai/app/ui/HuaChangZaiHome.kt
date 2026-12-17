@@ -93,6 +93,7 @@ data class HomeMessage(
     val session: String? = null,
     val date: String = "",
     val callSeconds: Long = 0,
+    val heard: Int = 0,
     val playedMs: Int = -1,
     val durationMs: Int = 0,
 )
@@ -294,6 +295,9 @@ private fun MessageBubble(message: HomeMessage, canPlay: Boolean, onReplay: (Lon
                         !message.assistant || message.playedMs < 0 -> ""
                         message.playedMs == 0 -> " · 未播放"
                         else -> " · 播放到 " + elapsed(message.playedMs / 1000L) + " / " + elapsed(message.durationMs / 1000L)
+                    }
+                    if (message.playedMs >= 0 && message.heard > 0) {
+                        Text("已播到「" + message.text.take(message.heard).takeLast(16) + "」", style = MaterialTheme.typography.bodyMedium)
                     }
                     Text(message.date.substringAfter(' ') + playback, style = MaterialTheme.typography.labelLarge)
                 }

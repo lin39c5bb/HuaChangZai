@@ -123,9 +123,35 @@ internal class PhoneMedia(private val context: Context, private val onRecordingL
         }
     }
 
+    fun duck(quiet: Boolean) {
+        val volume = if (quiet) 0.16f else 1f
+        runCatching { player?.setVolume(volume, volume) }
+    }
+
     fun announce(text: String, language: ConversationLanguage) {
-        val result = offlineSpeech(language)?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "huachangzai-status")
-        if (result != TextToSpeech.SUCCESS) tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 220)
+        val cue = VoiceCue.entries.firstOrNull { it.text(language) == text }
+        if (cue != null) cue(cue, language) else tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 220)
+    }
+
+    fun cue(cue: VoiceCue, language: ConversationLanguage, done: () -> Unit = {}) {
+        stopPlayback()
+        val resource = if (language == ConversationLanguage.CANTONESE) cue.yue else cue.zh
+        val sound = runCatching { MediaPlayer.create(context, resource) }.getOrNull()
+        if (sound == null) {
+            tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 220)
+            done()
+            return
+        }
+        player = sound
+        fun finish() {
+            if (player === sound) {
+                stopPlayback()
+                done()
+            }
+        }
+        sound.setOnCompletionListener { finish() }
+        sound.setOnErrorListener { _, _, _ -> finish(); true }
+        runCatching { sound.start() }.onFailure { finish() }
     }
 
     fun testOfflineVoice(text: String, language: ConversationLanguage): String {

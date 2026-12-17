@@ -49,7 +49,7 @@ internal fun SQLiteDatabase.range(after: Long, through: Long = Long.MAX_VALUE): 
     arrayOf(after.toString(), through.toString())
 ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.asMessage()) } }
 
-class MemoryStore(context: Context) : SQLiteOpenHelper(context.applicationContext, "huachangzai.db", null, 2) {
+class MemoryStore(context: Context) : SQLiteOpenHelper(context.applicationContext, "huachangzai.db", null, 4) {
     @Volatile internal var activeCall: String? = null
     @Volatile internal var liveSummary: LiveSummary? = null
     internal var callStarted = 0L
@@ -79,15 +79,22 @@ class MemoryStore(context: Context) : SQLiteOpenHelper(context.applicationContex
 
     private fun createCallIndex(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE calls(session TEXT PRIMARY KEY, started INTEGER NOT NULL, ended INTEGER,
-            title TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', generation INTEGER NOT NULL DEFAULT 0)""")
+            title TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', generation INTEGER NOT NULL DEFAULT 0,
+            failures INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '')""")
         db.execSQL("""CREATE TABLE call_messages(message INTEGER PRIMARY KEY, session TEXT NOT NULL,
-            processed INTEGER NOT NULL DEFAULT 0, played_ms INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0)""")
+            processed INTEGER NOT NULL DEFAULT 0, played_ms INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0, heard INTEGER NOT NULL DEFAULT 0)""")
         db.execSQL("CREATE INDEX call_history ON call_messages(session, message)")
         db.execSQL("CREATE INDEX pending_calls ON call_messages(processed, session, message)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion == 1) createCallIndex(db)
+        if (oldVersion == 2) db.execSQL("ALTER TABLE call_messages ADD COLUMN heard INTEGER NOT NULL DEFAULT 0")
+        if (oldVersion in 2..3) {
+            db.execSQL("ALTER TABLE calls ADD COLUMN failures INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE calls ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE calls ADD COLUMN last_error TEXT NOT NULL DEFAULT ''")
+        }
     }
 
     internal suspend fun <T> transaction(block: SQLiteDatabase.() -> T): T = withContext(Dispatchers.IO) {
@@ -186,13 +193,15 @@ class MemoryStore(context: Context) : SQLiteOpenHelper(context.applicationContex
             appendLine("近期 ${recent.size} 条消息，约 ${recent.sumOf { it.cost() }} tokens（仅消息）")
             appendLine("清空截至 #${state.cutoff}，压缩截至 #${state.summarized}，提取截至 #${state.extracted}")
             appendLine("压缩目标 ${state.target.takeIf { it > 0 } ?: "无"}，总览已评估至 E${state.indexed}")
-            appendLine("摘要待修复 ${state.summaryDirty}，总览待更新 ${state.overviewDirty}，提取目标 ${state.extractionTarget}")
+            val unindexed = number("SELECT count(*) FROM episodes WHERE active=1 AND id>${state.indexed}")
+            appendLine("摘要待修复 ${state.summaryDirty}，总览待重建 ${state.overviewDirty}，提取目标 ${state.extractionTarget}")
+            appendLine("尚未评估进总览的新增记忆 $unindexed 条")
             val pendingCalls = number("SELECT count(DISTINCT session) FROM call_messages WHERE processed=0")
             appendLine("待整理通话 $pendingCalls 次")
             appendLine("经历及修订 $count 条，已撤回或替代 $retired 条")
             appendLine("总览占用 ${state.overview.toByteArray().size} / $OVERVIEW_BYTES 字节")
             appendLine("\n记忆总览\n${state.overview.ifBlank { "暂无" }}")
-            appendLine("\n近期摘要\n${state.summary.ifBlank { "暂无" }}")
+            appendLine("\n日常对话摘要\n${state.summary.ifBlank { "暂无" }}")
             appendLine("\n最近记录\n${findRecords("", 12, includeMessages = false)}")
         }
     }

@@ -19,6 +19,7 @@ data class ChatMessage(
     val date: String = java.time.LocalDate.now().toString(),
     val session: String? = null,
     val callSeconds: Long = 0,
+    val heard: Int = 0,
     val playedMs: Int = -1,
     val durationMs: Int = 0,
 )

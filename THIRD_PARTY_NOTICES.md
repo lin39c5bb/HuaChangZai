@@ -1,4 +1,4 @@
-# 听伴 · 上游许可与致谢
+# 话常在 · 上游许可与致谢
 
 本文记录第三方软件、数据和设计参考的来源。各项上游条款适用于相应的材料。听伴原创代码采用 PolyForm Noncommercial License 1.0.0。 [项目许可证](LICENSE)
 
@@ -15,6 +15,14 @@
 | [Guava / Google](https://github.com/google/guava) | listenablefuture 1.0 | AndroidX 间接依赖的异步接口 |
 
 完整清单按 Gradle 解析后的模块列出，包含版本约束、平台模块和传递依赖。APK 的 `assets/third_party/` 目录随附清单和许可全文。分发这些组件时应随附许可、保留适用的版权和归属声明，并对修改过的上游文件作显著说明。[版本清单](app/src/main/assets/third_party/dependencies.txt) · [Apache License 2.0 全文](app/src/main/assets/third_party/Apache-2.0.txt) · [上游原文](https://www.apache.org/licenses/LICENSE-2.0)
+
+## 语音通话
+
+- [Silero VAD v6.2](https://github.com/snakers4/silero-vad/tree/v6.2) 提供端侧人声检测模型，采用 [MIT 许可](app/src/main/assets/third_party/Silero.txt)。
+- [Smart Turn v3.2 CPU](https://huggingface.co/pipecat-ai/smart-turn-v3) 提供语义判停模型，采用 [BSD 2-Clause 许可](app/src/main/assets/third_party/SmartTurn.txt)。
+- [ONNX Runtime Android 1.22.0](https://github.com/microsoft/onnxruntime/tree/v1.22.0) 用于本地推理，采用 [MIT 许可](app/src/main/assets/third_party/ORT.txt)。
+- 通话交互参考 [dsh-Go](https://github.com/ccch1mneyyy/dsh-Go)，通话控制和音频处理由话常在独立实现。
+- 内置提示音使用阿里云百炼 CosyVoice v3 Flash 的龙小淳和龙嘉欣合成。[音色说明](https://help.aliyun.com/zh/model-studio/cosyvoice-voice-list)
 
 ## 天气与地名数据
 

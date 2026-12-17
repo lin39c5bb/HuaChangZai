@@ -54,18 +54,57 @@ class MemorySQL(unittest.TestCase):
         self.assertEqual(rows[-1][6:], ('a', 756))
         daily = re.search(r'"(SELECT \$MESSAGE_COLUMNS FROM visible_messages WHERE id > [^"]+)"', store)[1]
         self.assertEqual(list(self.db.execute(daily.replace('$MESSAGE_COLUMNS', 'id'), (0, 100))), [(3,), (5,)])
-        pending = sql(source('Compaction'), 'SELECT session FROM call_messages')
-        self.assertEqual(self.db.execute(pending, ('a',)).fetchone(), ('b',))
+        pending = sql(source('Compaction'), 'SELECT session,datetime(started')
+        self.assertEqual([row[0] for row in self.db.execute(pending, ('a', '0'))], ['b'])
         visible = sql(source('Calls'), 'SELECT v.id,v.role')
         archive = sql(source('Calls'), 'SELECT m.id,m.role')
-        self.db.execute("UPDATE call_messages SET played_ms=2000,duration_ms=8000 WHERE message=2")
-        self.assertEqual(self.db.execute(archive, ('a',)).fetchall()[1][-2:], (2000, 8000))
+        self.db.execute("UPDATE call_messages SET played_ms=2000,duration_ms=8000,heard=3 WHERE message=2")
+        self.assertEqual(self.db.execute(archive, ('a',)).fetchall()[1][-3:], (3, 2000, 8000))
+        self.assertEqual(self.db.execute(visible, ('a', '0')).fetchall()[1][-3:], (2000, 8000, 3))
         self.db.execute("UPDATE call_messages SET processed=1 WHERE session='a'")
         self.assertEqual(list(self.db.execute(visible, ('a', '1'))), [])
         self.assertEqual(len(list(self.db.execute(visible, ('a', '0')))), 2)
         self.db.execute('UPDATE memory SET cutoff=2')
         self.assertEqual(list(self.db.execute(visible, ('a', '0'))), [])
         self.assertEqual(len(list(self.db.execute(archive, ('a',)))), 2)
+
+    def test_retry_isolation_and_diagnostics_after_upgrade(self):
+        self.db.execute('CREATE TABLE calls(session TEXT PRIMARY KEY, started INTEGER, title TEXT, summary TEXT, generation INTEGER)')
+        self.db.execute('CREATE TABLE call_messages(message INTEGER PRIMARY KEY, session TEXT, processed INTEGER DEFAULT 0)')
+        self.db.executemany("INSERT INTO calls VALUES (?, ?, '复诊', '星期五', 0)", [('older', 10), ('newer', 20)])
+        self.db.executemany('INSERT INTO call_messages(message,session) VALUES (?,?)',
+                            [(1, 'older'), (2, 'older'), (3, 'newer')])
+        for statement in re.findall(r'db.execSQL\("(ALTER TABLE calls ADD COLUMN [^"]+)"', source('MemoryStore')):
+            self.db.execute(statement)
+        pending = sql(source('Compaction'), 'SELECT session,datetime')
+        fail = sql(source('Compaction'), 'UPDATE calls SET failures=failures+1')
+
+        def queue(manual='0'):
+            return [row[0] for row in self.db.execute(pending, ('', manual))]
+
+        self.assertEqual(queue(), ['newer', 'older'])
+        for delay in (30, 120, 0):
+            self.db.execute(fail, ('无效 JSON', 'newer'))
+            self.assertEqual(queue(), ['older'])
+            self.assertEqual(queue('1'), ['newer', 'older'])
+            wait = self.db.execute("SELECT max(0,retry_at-strftime('%s','now')) FROM calls WHERE session='newer'").fetchone()[0]
+            self.assertIn(wait, (delay, delay - 1))
+            self.db.execute("UPDATE calls SET retry_at=0 WHERE session='newer'")
+        self.db.execute("UPDATE call_messages SET processed=1 WHERE session='older'")
+        self.assertEqual(queue(), [])
+        self.assertEqual(queue('1'), ['newer'])
+        rows = self.db.execute(sql(source('CallDiagnostics'), 'SELECT session, datetime'), (5, 0)).fetchall()
+        self.assertEqual((rows[0][5], rows[0][7], rows[0][8]), (3, '无效 JSON', 1))
+        self.assertEqual(rows[1][-1], 0)
+        linked = sql(source('CallDiagnostics'), 'SELECT e.id,e.title')
+        self.assertEqual(self.db.execute(linked, ('older',)).fetchall(), [(1, '复诊', 'M1', '星期五')])
+        self.db.execute('UPDATE episodes SET active=0 WHERE id=1')
+        self.assertEqual(self.db.execute(linked, ('older',)).fetchall(), [])
+
+    def test_overview_refresh_preserves_unfinished_compaction(self):
+        self.db.execute('UPDATE memory SET target=4, extraction_target=3')
+        self.db.execute(sql(source('Compaction'), 'UPDATE memory SET overview=?'), ('更新', 'hash', 4, 0))
+        self.assertEqual(self.db.execute('SELECT overview, target, extraction_target FROM memory').fetchone(), ('更新', 4, 3))
 
     def test_partial_coverage(self):
         self.assertEqual(self.search('阿玲'), ['M1'])

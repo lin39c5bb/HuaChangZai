@@ -8,7 +8,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
+import androidx.lifecycle.ViewModelProvider
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,7 +28,9 @@ import cn.huachangzai.app.ui.CallArchive
 import java.io.File
 
 class MainActivity : ComponentActivity() {
-    private val model: ConversationViewModel by viewModels()
+    private val model by lazy {
+        ViewModelProvider(application as VoiceApplication, ViewModelProvider.AndroidViewModelFactory(application))[ConversationViewModel::class.java]
+    }
     private var pendingPhoto: File? = null
 
     private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -36,7 +38,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private val callPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) model.startCall() else model.missingMicrophone()
+        if (granted) startCall() else model.missingMicrophone()
+    }
+
+    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        model.startCall()
     }
 
     private val camera = registerForActivityResult(ActivityResultContracts.TakePicture()) { success ->
@@ -108,7 +114,10 @@ class MainActivity : ComponentActivity() {
     private fun startCall() {
         if (model.home.recording || !model.prepareInput()) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            model.startCall()
+            if (model.backgroundEnabled && android.os.Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else model.startCall()
         } else {
             callPermission.launch(Manifest.permission.RECORD_AUDIO)
         }

@@ -81,3 +81,8 @@ org.jetbrains.kotlinx:kotlinx-coroutines-bom:1.9.0
 org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.9.0
 org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0
 org.jetbrains:annotations:23.0.0
+
+Voice inference and models
+com.microsoft.onnxruntime:onnxruntime-android:1.22.0 (MIT, ORT.txt)
+snakers4/silero-vad v6.2 (MIT, Silero.txt)
+pipecat-ai/smart-turn-v3.2-cpu (BSD-2-Clause, SmartTurn.txt)
