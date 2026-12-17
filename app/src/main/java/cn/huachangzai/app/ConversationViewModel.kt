@@ -187,7 +187,7 @@ class ConversationViewModel(private val application: Application) : AndroidViewM
         if (home.busy || debug.busy || debug.recording) return
         val next = defaults() + values.mapValues { it.value.trim() } + ("budget_unit" to "tokens")
         if ((next["context_budget"]?.toIntOrNull() ?: 0) !in 1_500..100_000) {
-            settingsError = "请在记忆页将对话预算设为 1500 到 100000 之间的整数。"
+            settingsError = "请在「记忆 → 高级」将自动压缩阈值设为 1500 到 100000 之间的整数。"
             return
         }
         val provider = WebProvider.from(next["webMode"])

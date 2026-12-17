@@ -1,6 +1,12 @@
 package cn.huachangzai.app.ui
 
 import android.Manifest
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
@@ -62,6 +68,84 @@ data class SettingField(
     val value: String,
     val secret: Boolean = false,
 )
+
+private val advancedFields = setOf(
+    "deepseekAsrUrl", "deepseekUrl", "asrLanguage", "openaiAsrLanguage", "asrModel",
+    "ttsVoice", "context_budget",
+)
+
+private fun fieldHelp(key: String): String = when (key) {
+    "chatUrl" -> "填写兼容 Chat Completions 的 HTTPS 基础地址。可用上方预设自动填入。更换服务后请核对模型和密钥。"
+    "chatModel" -> "填写服务商控制台中的模型 ID。需要查天气、设闹钟或联网时，请选择支持工具调用的模型。"
+    "chatKey" -> "填入对话服务商签发的 API 密钥。使用 DeepSeek 官方服务时，识别、朗读和联网可以共用这把密钥。"
+    "visionUrl", "memoryUrl" -> "需要单独使用其他服务时填写 HTTPS 基础地址。留空沿用对话地址。"
+    "visionModel" -> "填写支持图片输入的模型 ID。留空沿用对话模型，若对话模型只能处理文字，请单独指定读图模型。"
+    "memoryModel" -> "用于整理对话、提取经历和生成通话摘要。留空沿用对话模型，建议选择能稳定输出 JSON 的模型。"
+    "visionKey", "memoryKey" -> "与对话服务地址相同时，留空可共用对话密钥。使用不同地址时请填写该服务自己的密钥。"
+    "deepseekAsrUrl", "deepseekUrl" -> "默认使用 DeepSeek 官方服务。只有在使用支持相同语音接口的自定义服务时才需要更改。"
+    "deepseekAsrKey", "deepseekKey", "deepseekWebKey" -> "使用 DeepSeek 官方对话和官方接口时可留空。若使用独立账户，请填入对应密钥。"
+    "asrUrl" -> "填写百炼工作空间的兼容接口基础地址。北京工作空间地址还可以供百炼朗读使用。"
+    "asrKey" -> "填写有语音识别权限的百炼工作空间密钥。同一工作空间的朗读服务也可以复用它。"
+    "asrLanguage" -> "留空跟随对话语言，普通话用 zh，粤语用 yue。识别其他语言时可手动指定服务商支持的语言代码。"
+    "asrModel" -> "默认使用 qwen3-asr-flash。若工作空间开通了其他兼容识别模型，可填写其模型 ID。"
+    "openaiAsrUrl", "ttsUrl" -> "留空使用 https://api.openai.com/v1。使用兼容服务时请填写该服务的 HTTPS 基础地址。"
+    "openaiAsrModel" -> "填写支持音频转写的模型 ID，默认使用 gpt-4o-mini-transcribe。"
+    "openaiAsrLanguage" -> "留空让服务自动识别。若经常识别成其他语言，可以指定语言代码，例如中文用 zh。"
+    "openaiAsrKey", "openaiTtsKey" -> "填写当前语音服务的 API 密钥，并确认账户已开通所选模型。"
+    "bailianTtsUrl" -> "填入百炼北京工作空间的 HTTPS 地址。已设置同一工作空间的百炼识别时可留空。"
+    "bailianTtsKey" -> "同一工作空间可留空复用百炼识别密钥。请确认密钥拥有所选朗读模型的权限。"
+    "ttsRegion" -> "填写 Azure 语音资源所在区域的代码，例如 eastasia。请与密钥所属资源保持一致。"
+    "ttsKey" -> "填写 Azure 语音资源的密钥。区域和密钥可以在该资源的控制台中找到。"
+    "ttsVoice", "qwenVoice", "cosyVoice" -> "预设里找不到合适的声音时，可手动填入当前模型支持的音色 ID。清空后会重新跟随对话语言。"
+    "ttsModel" -> "填写兼容语音合成接口的模型 ID，默认使用 gpt-4o-mini-tts。"
+    "openaiTtsVoice" -> "填写所选模型支持的音色名称。留空使用 coral。"
+    "tavilyKey", "exaKey" -> "填写所选搜索服务的 API 密钥。搜索和网页读取都会使用这个账户的额度。"
+    "context_budget" -> "默认 65536 tokens，可填 1500 到 100000 的整数。请按模型上下文容量设置，并给回复留出空间。调小会更早整理旧对话，可能增加记忆服务调用次数。"
+    "streamCall" -> "开启后分段合成并尽早播放。若兼容接口出现杂音、断句或播放失败，可关闭后再试。"
+    "interrupt" -> "播报时继续收音，检测到插话会降低音量并发送给识别服务。外放时若经常误打断，可关闭并改用屏幕按钮。"
+    "background" -> "开启后锁屏或切换应用时仍会收音。允许通知后，可以从通知栏返回通话或挂断。"
+    "memoryToolsEnabled" -> "允许模型按需要查询记忆，或按你的要求记住、更正和忘记具体内容。自动整理对话由记忆设置控制。"
+    "lifeToolsEnabled" -> "允许模型查询天气、请求设置闹钟或倒计时、预填日历。手机操作需要点按确认。天气查询会将地名发给 Open-Meteo。"
+    else -> "请按照当前服务商的控制台填写。修改后可先测试，再保存全部。"
+}
+
+@Composable
+private fun Help(title: String, description: String) {
+    var visible by rememberSaveable(title) { mutableStateOf(false) }
+    IconButton(onClick = { visible = true }, modifier = Modifier.semantics { contentDescription = "$title 的说明" }) {
+        Box(Modifier.size(20.dp).border(1.dp, MaterialTheme.colorScheme.primary, CircleShape),
+            contentAlignment = Alignment.Center) {
+            Text("?", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+    if (visible) AlertDialog(
+        onDismissRequest = { visible = false },
+        title = { Text(title) },
+        text = { Text(description) },
+        confirmButton = { TextButton({ visible = false }) { Text("知道了") } },
+    )
+}
+
+@Composable
+private fun SettingLabel(title: String, description: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f, fill = false))
+        Help(title, description)
+    }
+}
+
+@Composable
+private fun Advanced(content: @Composable () -> Unit) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    OutlinedButton(
+        onClick = { expanded = !expanded },
+        modifier = Modifier.fillMaxWidth().semantics { stateDescription = if (expanded) "已展开" else "已收起" },
+    ) {
+        Text("高级", Modifier.weight(1f))
+        Text(if (expanded) "收起  ▴" else "展开  ▾")
+    }
+    if (expanded) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
+}
 
 private val sections = mapOf(
     "chat" to "对话", "persona" to "提示词", "vision" to "读图", "asr" to "识别",
@@ -155,7 +239,7 @@ internal fun HuaChangZaiSettings(
                             return@Column
                         }
                         if (section == "chat") {
-                            Text("对话语言")
+                            SettingLabel("对话语言", "决定默认提示词、百炼识别语言、默认音色和内置提示音。手动填入的语言和音色会保留。")
                             Choices(ConversationLanguage.entries.associate { it.id to it.label }, language.id, enabled) {
                                 if (it != language.id) {
                                     changes[ConversationLanguage.KEY] = it
@@ -164,7 +248,6 @@ internal fun HuaChangZaiSettings(
                                     }
                                 }
                             }
-                            Text("切换后，默认提示词和语音设置会随之调整，手动填写的配置会保留。")
                         }
                         if (section == "chat" || section == "vision" || section == "memory") {
                             ModelProviderMenu(enabled) { url ->
@@ -183,10 +266,11 @@ internal fun HuaChangZaiSettings(
                                     debug.results.remove("summary")
                                 }
                             }
-                            if (section == "vision") Text("请选择支持图片输入的模型。")
+                            if (section == "vision") Text("留空沿用对话服务。读图需要支持图片输入的模型。")
+                            if (section == "memory") Text("留空沿用对话服务。")
                         }
                         if (section == "web") {
-                            Text("联网搜索与网页读取")
+                            SettingLabel("联网搜索与网页读取", "开启后可查询新信息和读取公开网页。搜索词和链接会发给所选服务，结果会发给对话模型，可能单独计费。")
                             val providers = mapOf("off" to "关闭") + WebProvider.entries.associate { it.id to it.label }
                             Choices(providers, mode, enabled) {
                                 changes[modeKey] = it
@@ -195,10 +279,12 @@ internal fun HuaChangZaiSettings(
                                 debug.results.remove("preview")
                             }
                             if (mode == "off") return@Column
-                            Text("搜索词和链接会发给所选服务，结果会发给对话模型。DeepSeek 官方对话可复用对话密钥。")
-                            Text("正式对话受「对话 → 模型工具调用」控制。使用其他对话服务时，请选择支持工具的模型并开启工具调用。")
+                            if (mode == "deepseek") Text("使用 DeepSeek 官方对话时，联网密钥可以留空。")
+                            Text("正式聊天需在「对话 → 高级」启用模型工具调用。")
                         }
                         if (section == "asr" || section == "tts") {
+                            if (section == "asr") SettingLabel("语音识别服务", "负责把录音转成文字。DeepSeek 自动判断语言，百炼默认跟随对话语言。")
+                            else SettingLabel("朗读服务", "负责把聊天回复读出来。需要粤语时可选择百炼或 Azure。固定提示音跟随对话语言。")
                             val providers = if (section == "asr") {
                                 mapOf("deepseek" to "DeepSeek", "qwen" to "百炼", "openai" to "OpenAI 兼容")
                             } else {
@@ -211,59 +297,18 @@ internal fun HuaChangZaiSettings(
                                 }
                             }
                         }
-                        if (section == "chat") {
-                            Text("通话停顿")
-                            Choices(mapOf("QUICK" to "灵敏", "NORMAL" to "普通", "PATIENT" to "耐心"), changes["pause"], enabled) {
-                                changes["pause"] = it
-                            }
-                            Text("语义判停（自动时仅普通话开启）")
-                            Choices(mapOf("auto" to "自动", "true" to "开启", "false" to "关闭"), changes["semantic"], enabled) {
-                                changes["semantic"] = it
-                            }
-                            Text("静默多久后询问是否还在")
-                            Choices(mapOf("30" to "30 秒", "90" to "90 秒", "180" to "3 分钟"), changes["silence"], enabled) {
-                                changes["silence"] = it
-                            }
-                            for ((key, title) in mapOf("streamCall" to "通话流式播报", "interrupt" to "说话打断（需要回声消除）", "background" to "锁屏和切换应用后继续通话")) {
-                                Text(title)
-                                Choices(mapOf("true" to "开启", "false" to "关闭"), changes[key], enabled) { changes[key] = it }
-                            }
-                            Text("模型工具调用")
-                            Choices(mapOf("auto" to "仅 DeepSeek 官方", "on" to "开启", "off" to "关闭"),
-                                changes["toolsMode"], enabled) {
-                                changes["toolsMode"] = it
-                                debug.results.remove("preview")
-                            }
-                            for ((field, label) in mapOf("memoryToolsEnabled" to "记忆查询与编辑", "lifeToolsEnabled" to "闹钟、倒计时、日历和天气")) {
-                                Text(label)
-                                Choices(mapOf("true" to "开启", "false" to "关闭"), changes[field],
-                                    enabled && changes["toolsMode"] != "off") {
-                                    changes[field] = it
-                                    debug.results.remove("preview")
-                                }
-                            }
-                            Text("仅正式文字和语音对话使用，独立读图模型不调用工具。天气查询会把地名发给 Open-Meteo，地名数据来自 GeoNames。")
-                            OutlinedTextField(
-                                value = changes.getValue("weatherCity"),
-                                onValueChange = {
-                                    changes["weatherCity"] = it.take(40)
-                                    debug.results.remove("preview")
-                                },
-                                label = { Text("常住城市（选填，例如广东省佛山市）") },
-                                enabled = enabled, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
                         if (section == "persona") {
                             PromptEditor(changes, debug, language, enabled)
                         }
-                        if (mode == "deepseek" && section == "asr") {
-                            Text("自动判断语种。官方地址可留空密钥，沿用 DeepSeek 对话密钥。")
+                        if (mode == "deepseek" && section in setOf("asr", "tts")) {
+                            Text("使用 DeepSeek 官方服务时可留空密钥，沿用对话密钥。")
                         }
                         if (mode == "deepseek" && section == "tts" && language == ConversationLanguage.CANTONESE) {
                             Text("需要粤语发音时，可以选择百炼或 Azure 的粤语音色。")
                         }
+                        if (section == "asr" && mode == "qwen") Text("默认跟随对话语言，可在高级里指定识别语言。")
                         if (mode == "openai") Text("基础地址留空使用 https://api.openai.com/v1")
-                        fieldsFor(section, mode).forEach { name ->
+                        val input: @Composable (String) -> Unit = { name ->
                             val field = values.first { it.key == name }
                             OutlinedTextField(
                                 value = changes.getValue(name),
@@ -276,13 +321,28 @@ internal fun HuaChangZaiSettings(
                                     if (name.startsWith("bailian") || name in setOf("asrUrl", "asrKey")) debug.results.remove("tts")
                                     if (name in setOf("context_budget", "chatUrl", "visionUrl", "visionModel")) debug.results.remove("preview")
                                 },
-                                label = { Text(field.label) },
+                                label = { Text(field.label.substringBefore("（")) },
+                                trailingIcon = { Help(field.label.substringBefore("（"), fieldHelp(name)) },
                                 enabled = enabled,
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                                 visualTransformation = if (field.secret) PasswordVisualTransformation() else VisualTransformation.None,
                                 keyboardOptions = if (field.secret) KeyboardOptions(keyboardType = KeyboardType.Password)
                                     else KeyboardOptions.Default,
+                            )
+                        }
+                        val fields = fieldsFor(section, mode)
+                        fields.filterNot { it in advancedFields }.forEach { input(it) }
+                        if (section == "chat") {
+                            OutlinedTextField(
+                                value = changes.getValue("weatherCity"),
+                                onValueChange = {
+                                    changes["weatherCity"] = it.take(40)
+                                    debug.results.remove("preview")
+                                },
+                                label = { Text("常住城市（选填，例如广东省佛山市）") },
+                                trailingIcon = { Help("常住城市", "问天气时如果没有说地名，会优先参考这里填写的城市。留空时可以在聊天里直接说城市名。") },
+                                enabled = enabled, singleLine = true, modifier = Modifier.fillMaxWidth(),
                             )
                         }
                         if (section == "tts" && mode == "bailian") {
@@ -292,6 +352,7 @@ internal fun HuaChangZaiSettings(
                             }
                         }
                         if (section == "tts" && mode == "deepseek") {
+                            SettingLabel("朗读音色", "选择聊天回复使用的声音。选好后可在下方合成并试听。")
                             Choices(mapOf("stella" to "海星 · 女声", "tide" to "暗潮 · 男声"), changes["deepseekVoice"], enabled) {
                                 changes["deepseekVoice"] = it
                             }
@@ -301,35 +362,97 @@ internal fun HuaChangZaiSettings(
                                 changes["ttsVoice"] = it
                             }
                         }
-                        if (section == "memory") CompactControls(debug, enabled)
+                        if (section == "memory") MemorySearch(debug, enabled)
+                        if (section != "persona") Advanced {
+                            fields.filter { it in advancedFields }.forEach { input(it) }
+                            if (section == "chat") {
+                                SettingLabel("通话停顿", "说话时常停下来想一想，选耐心。希望更快接话，选灵敏。按静音时长判断时，三档约等 0.7 秒、1 秒和 1.6 秒。")
+                                Choices(mapOf("QUICK" to "灵敏", "NORMAL" to "普通", "PATIENT" to "耐心"), changes["pause"], enabled) {
+                                    changes["pause"] = it
+                                }
+                                SettingLabel("语义判停", "在手机上判断一句话是否说完。自动模式下普通话开启，粤语按停顿时长判断。若经常过早接话或等太久，可切换试试。")
+                                Choices(mapOf("auto" to "自动", "true" to "开启", "false" to "关闭"), changes["semantic"], enabled) {
+                                    changes["semantic"] = it
+                                }
+                                SettingLabel("静默多久后询问是否还在", "通话中持续没听到说话时，先问一声。再等 15 秒还没有回应就自动挂断。")
+                                Choices(mapOf("30" to "30 秒", "90" to "90 秒", "180" to "3 分钟"), changes["silence"], enabled) {
+                                    changes["silence"] = it
+                                }
+                                for ((key, title) in mapOf("streamCall" to "通话流式播报", "interrupt" to "说话打断（需要回声消除）", "background" to "锁屏和切换应用后继续通话")) {
+                                    SettingLabel(title, fieldHelp(key))
+                                    Choices(mapOf("true" to "开启", "false" to "关闭"), changes[key], enabled) { changes[key] = it }
+                                }
+                                SettingLabel("模型工具调用", "默认只为 DeepSeek 官方地址启用。其他兼容模型支持工具调用时可选开启。关闭后，模型无法主动联网、查询记忆或调用生活工具。")
+                                Choices(mapOf("auto" to "仅 DeepSeek 官方", "on" to "开启", "off" to "关闭"),
+                                    changes["toolsMode"], enabled) {
+                                    changes["toolsMode"] = it
+                                    debug.results.remove("preview")
+                                }
+                                for ((field, label) in mapOf("memoryToolsEnabled" to "记忆查询与编辑", "lifeToolsEnabled" to "闹钟、倒计时、日历和天气")) {
+                                    SettingLabel(label, fieldHelp(field))
+                                    Choices(mapOf("true" to "开启", "false" to "关闭"), changes[field],
+                                        enabled && changes["toolsMode"] != "off") {
+                                        changes[field] = it
+                                        debug.results.remove("preview")
+                                    }
+                                }
+                            }
+                            if (section == "tts" && mode == "bailian") {
+                                val field = if (changes["bailianModel"] == "qwen3-tts-flash") "qwenVoice" else "cosyVoice"
+                                CustomVoice(field, changes, enabled) { name, value ->
+                                    changes[name] = value
+                                    debug.results.remove("tts")
+                                }
+                            }
+                            if (section == "tts") {
+                                OutlinedButton({ debug.offline(prompt, language) }, enabled = enabled && prompt.isNotBlank()) {
+                                    Text("试听系统离线" + language.label)
+                                }
+                            }
+                            if (section == "memory") {
+                                CompactControls(debug, enabled)
+                                Button({ debug.test("memory", changes.toMap(), "") }, enabled = enabled) {
+                                    Text("读取记忆和压缩进度")
+                                }
+                                debug.results["memory"]?.let { ResultPanel(it) }
+                            }
+                            if (section == "web") {
+                                val url = prompts["fetch"] ?: "https://api-docs.deepseek.com/"
+                                OutlinedTextField(url, { prompts["fetch"] = it }, Modifier.fillMaxWidth(),
+                                    enabled = enabled, label = { Text("公开网页地址") },
+                                    trailingIcon = { Help("公开网页地址", "填入公开网页的 HTTPS 链接，测试当前联网服务是否能提取正文。测试会把链接发给服务商。") }, singleLine = true)
+                                Button({ debug.test("fetch", changes.toMap(), url) }, Modifier.fillMaxWidth(),
+                                    enabled = enabled && url.isNotBlank()) { Text("测试网页读取") }
+                                debug.results["fetch"]?.let { ResultPanel(it) }
+                            }
+                            if (section in defaultPrompts) {
+                                OutlinedTextField(prompt, { prompts[section] = it }, Modifier.fillMaxWidth(),
+                                    enabled = enabled, label = { Text("测试文本") }, maxLines = 4,
+                                    trailingIcon = { Help("测试文本", "只用于这个板块的测试。修改后收起高级，仍会使用填写的内容。退出设置后恢复默认示例。") })
+                            }
+                        }
                         val testTitle = when (section) {
-                            "chat" -> "裸模型测试"
+                            "chat" -> "对话模型测试"
                             "persona" -> "带提示词测试"
                             else -> "接口测试"
                         }
                         Text(testTitle, style = MaterialTheme.typography.titleLarge)
                         if (section == "persona") Text("发送当前提示词、家人档案和测试文本，不附带历史对话。")
+                        if (section == "chat") Text("仅发送测试文本，不附带提示词和对话历史。")
                         Text("按当前填写值调用，可能计费。测试内容不写入对话和记忆。",
                             style = MaterialTheme.typography.bodySmall)
-                        if (section in defaultPrompts) {
+                        if (section == "persona") {
                             OutlinedTextField(prompt, { prompts[section] = it }, Modifier.fillMaxWidth(),
-                                enabled = enabled, label = { Text("测试文本") }, maxLines = 4)
-                        }
+                                enabled = enabled, label = { Text("测试文本") }, maxLines = 4,
+                                trailingIcon = { Help("测试文本", "用于试验当前提示词和家人档案的效果，退出设置后恢复默认示例。") })
+                        } else if (section in defaultPrompts) Text("测试文本：$prompt", maxLines = 2)
                         if (section == "memory") {
                             Button({ debug.test("summary", changes.toMap(), prompt) }, Modifier.fillMaxWidth(),
                                 enabled = enabled && prompt.isNotBlank()) { Text("测试记忆模型") }
                             debug.results["summary"]?.let { ResultPanel(it) }
-                            Text("本地诊断", style = MaterialTheme.typography.titleLarge)
-                        }
-                        TestActions(section, debug, prompt, language, enabled) { debug.test(section, changes.toMap(), prompt) }
-                        debug.results[section]?.let { ResultPanel(it) }
-                        if (section == "web") {
-                            val url = prompts["fetch"] ?: "https://api-docs.deepseek.com/"
-                            OutlinedTextField(url, { prompts["fetch"] = it }, Modifier.fillMaxWidth(),
-                                enabled = enabled, label = { Text("公开网页地址") }, singleLine = true)
-                            Button({ debug.test("fetch", changes.toMap(), url) }, Modifier.fillMaxWidth(),
-                                enabled = enabled && url.isNotBlank()) { Text("测试网页读取") }
-                            debug.results["fetch"]?.let { ResultPanel(it) }
+                        } else {
+                            TestActions(section, debug, prompt, enabled) { debug.test(section, changes.toMap(), prompt) }
+                            debug.results[section]?.let { ResultPanel(it) }
                         }
                     }
                 }
@@ -341,21 +464,23 @@ internal fun HuaChangZaiSettings(
 @Composable
 private fun ModelProviderMenu(enabled: Boolean, select: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    Box {
-        OutlinedButton({ expanded = true }, enabled = enabled) { Text("选择官方 API 预设") }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            modelProviders.forEach { (name, url) ->
-                DropdownMenuItem(
-                    text = { Text(name) },
-                    onClick = {
-                        expanded = false
-                        select(url)
-                    },
-                )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box {
+            OutlinedButton({ expanded = true }, enabled = enabled) { Text("选择官方 API 预设") }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                modelProviders.forEach { (name, url) ->
+                    DropdownMenuItem(
+                        text = { Text(name) },
+                        onClick = {
+                            expanded = false
+                            select(url)
+                        },
+                    )
+                }
             }
         }
+        Help("官方 API 预设", "选择服务商可自动填入基础地址。切换到不同地址会清空本板块原来的模型和密钥，请重新填写。")
     }
-    Text("预设填入基础地址。更换地址后，请填写对应的模型和密钥。", style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
@@ -363,7 +488,7 @@ private fun BailianVoices(
     values: Map<String, String>, language: ConversationLanguage, enabled: Boolean, change: (String, String) -> Unit,
 ) {
     Text("已配置北京百炼识别时，上面两项都可留空。密钥需有朗读模型权限。")
-    Text("朗读模型")
+    SettingLabel("朗读模型", "不同模型支持的音色不同。默认使用 CosyVoice V3 Flash，切换后请重新试听。")
     val model = values["bailianModel"]
     Choices(mapOf(
         "cosyvoice-v3-flash" to "CosyVoice V3 Flash",
@@ -372,15 +497,20 @@ private fun BailianVoices(
     ), model, enabled) { change("bailianModel", it) }
     val qwen = model == "qwen3-tts-flash"
     val field = if (qwen) "qwenVoice" else "cosyVoice"
+    VoiceChoices(field, values, language, enabled) { change(field, it) }
+    SettingLabel("语速", if (qwen) "手机播放时调整，1.0× 为正常速度。" else "合成时调整，1.0× 为正常速度。老人听不清时可试 0.9×。")
+    Choices(listOf("0.75", "0.9", "1.0", "1.1", "1.25").associateWith { "$it×" },
+        values["bailianRate"], enabled) { change("bailianRate", it) }
+}
+
+@Composable
+private fun CustomVoice(field: String, values: Map<String, String>, enabled: Boolean, change: (String, String) -> Unit) {
     OutlinedTextField(
         value = values[field].orEmpty(), onValueChange = { change(field, it) },
         label = { Text("音色 ID（留空跟随对话语言）") },
+        trailingIcon = { Help("音色 ID", fieldHelp(field)) },
         enabled = enabled, singleLine = true, modifier = Modifier.fillMaxWidth(),
     )
-    VoiceChoices(field, values, language, enabled) { change(field, it) }
-    Text(if (qwen) "语速（手机播放时调整）" else "语速（合成时调整）")
-    Choices(listOf("0.75", "0.9", "1.0", "1.1", "1.25").associateWith { "$it×" },
-        values["bailianRate"], enabled) { change("bailianRate", it) }
 }
 
 @Composable
@@ -388,8 +518,10 @@ private fun VoiceChoices(
     field: String, values: Map<String, String>, language: ConversationLanguage, enabled: Boolean, choose: (String) -> Unit,
 ) {
     val presets = language.voicePresets(field)
-    Text(language.label + "音色")
-    Choices(mapOf("" to "默认 · " + presets.values.first()) + presets, values[field]?.trim(), enabled, choose)
+    val current = values[field].orEmpty().trim()
+    SettingLabel(language.label + "音色", "选默认会跟随对话语言切换。指定音色会固定使用这个声音，其他音色 ID 可以在高级里填写。")
+    Choices(mapOf("" to "默认 · " + presets.values.first()) + presets, current, enabled, choose)
+    if (current.isNotEmpty() && current !in presets) Text("自定义音色：$current")
 }
 
 @Composable
@@ -402,37 +534,46 @@ private fun PromptEditor(
         debug.results.remove("persona")
     }
     OutlinedTextField(
-        value = changes.getValue("systemPrompt"),
-        onValueChange = { update("systemPrompt", it) },
-        label = { Text("系统提示词（留空使用默认）") },
-        placeholder = { Text(language.defaultPrompt()) },
-        enabled = enabled, minLines = 5, maxLines = 10, modifier = Modifier.fillMaxWidth(),
-    )
-    TextButton({ update("systemPrompt", "") }, enabled = enabled) { Text("恢复默认提示词") }
-    OutlinedTextField(
         value = changes.getValue("profile"),
         onValueChange = { update("profile", it) },
         label = { Text("家人档案（选填）") },
+        trailingIcon = { Help("家人档案", "记录称呼、家庭关系和生活习惯。内容会随正式对话和读图发给模型，清空对话记忆后仍保留。") },
         placeholder = { Text("怎么称呼她、家庭关系、常用地名和生活习惯") },
         enabled = enabled, minLines = 3, maxLines = 8, modifier = Modifier.fillMaxWidth(),
     )
-    Text("档案会随正式对话和读图发送。清空对话记忆后仍保留档案。", style = MaterialTheme.typography.bodySmall)
-    OutlinedButton({ debug.test("preview", changes.toMap(), "") }, enabled = enabled) { Text("本地预览当前上下文") }
-    debug.results["preview"]?.let { preview ->
-        TextButton({ debug.results.remove("preview") }) { Text("收起预览") }
-        ResultPanel(preview)
+    Text(if (changes["systemPrompt"].isNullOrBlank()) "使用默认提示词" else "正在使用自定义提示词", style = MaterialTheme.typography.bodySmall)
+    Advanced {
+        OutlinedTextField(
+            value = changes.getValue("systemPrompt"),
+            onValueChange = { update("systemPrompt", it) },
+            label = { Text("系统提示词（留空使用默认）") },
+            trailingIcon = { Help("系统提示词", "设定说话风格和回答原则。留空会采用当前语言的默认提示词。点恢复默认会清空自定义内容，保存全部后生效。") },
+            placeholder = { Text(language.defaultPrompt()) },
+            enabled = enabled, minLines = 5, maxLines = 10, modifier = Modifier.fillMaxWidth(),
+        )
+        TextButton({ update("systemPrompt", "") }, enabled = enabled) { Text("恢复默认提示词") }
+        OutlinedButton({ debug.test("preview", changes.toMap(), "") }, enabled = enabled) { Text("本地预览当前上下文") }
+        debug.results["preview"]?.let { preview ->
+            TextButton({ debug.results.remove("preview") }) { Text("收起预览") }
+            ResultPanel(preview)
+        }
     }
+}
+
+@Composable
+private fun MemorySearch(debug: DebugSession, enabled: Boolean) {
+    var query by rememberSaveable { mutableStateOf("") }
+    OutlinedTextField(query, { query = it }, label = { Text("搜索本机记忆和原话") },
+        trailingIcon = { Help("搜索本机记忆和原话", "输入人名、地点或事件关键词，在本机查找相关经历和原话。查询本身不会调用云端服务。") },
+        modifier = Modifier.fillMaxWidth())
+    OutlinedButton({ debug.test("lookup", emptyMap(), query) }, enabled = enabled) { Text("查询记忆") }
+    debug.results["lookup"]?.let { ResultPanel(it) }
 }
 
 @Composable
 private fun CompactControls(debug: DebugSession, enabled: Boolean) {
     var confirm by remember { mutableStateOf<String?>(null) }
-    var query by remember { mutableStateOf("") }
-    Text("默认 65536 tokens，自动压缩保留最近约 16K 原话。压缩时整理记忆。新增约 8K tokens 并空闲半小时，或满 7 天新增约 2K 时，也会调用记忆服务提取经历。更正和遗忘后自动重建，可能产生 API 费用。")
-    OutlinedTextField(query, { query = it }, label = { Text("搜索本机记忆和原话") }, modifier = Modifier.fillMaxWidth())
-    OutlinedButton({ debug.test("lookup", emptyMap(), query) }, enabled = enabled) { Text("查询记忆") }
-    debug.results["lookup"]?.let { ResultPanel(it) }
-    var page by remember { mutableStateOf(0) }
+    var page by rememberSaveable { mutableStateOf(0) }
     var calls by remember { mutableStateOf<CallDiagnostics?>(null) }
     var failed by remember { mutableStateOf(false) }
     LaunchedEffect(page, debug.memoryRevision) {
@@ -500,7 +641,7 @@ private fun Choices(options: Map<String, String>, selected: String?, enabled: Bo
 
 @Composable
 private fun TestActions(
-    section: String, debug: DebugSession, prompt: String, language: ConversationLanguage, enabled: Boolean, run: () -> Unit,
+    section: String, debug: DebugSession, prompt: String, enabled: Boolean, run: () -> Unit,
 ) {
     val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) debug.toggleRecording() else debug.results["asr"] = "请允许使用麦克风。"
@@ -524,19 +665,15 @@ private fun TestActions(
             Text(if (debug.photo == null) "选择图片" else "更换图片")
         }
     }
-    if (section == "tts") {
-        OutlinedButton({ debug.offline(prompt, language) }, enabled = enabled && prompt.isNotBlank()) { Text("试听系统离线" + language.label) }
-    }
+
     val ready = when (section) {
         "asr" -> debug.sample != null
         "vision" -> debug.photo != null && prompt.isNotBlank()
-        "memory" -> true
         else -> prompt.isNotBlank()
     }
     val label = when (section) {
         "web" -> "测试联网搜索"
         "tts" -> "合成并试听"
-        "memory" -> "读取记忆和压缩进度"
         else -> "测试${sections[section]}"
     }
     Button(run, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled && ready) { Text(label) }
