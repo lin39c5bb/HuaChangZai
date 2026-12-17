@@ -100,7 +100,8 @@ class Services(settings: Map<String, String>, private val diagnostic: (String) -
             "deepseek" -> {
                 val endpoint = apiEndpoint(get("deepseekAsrUrl").ifBlank { DEEPSEEK_BASE }, "/tools/asr")
                 val key = deepSeekKey(endpoint, "deepseekAsrKey", "识别")
-                val wav = decodeAsWav(audio, context)
+                val wav = if (audio.extension == "wav") readMedia(audio, MAX_AUDIO_BYTES, "录音", context)
+                    else decodeAsWav(audio, context)
                 if (wav.size > 8 * 1024 * 1024) throw ServiceException("录音太大，请分几段说")
                 transcribeMultipart(endpoint, key, wav, "wav", "audio/wav", emptyMap(), context)
             }

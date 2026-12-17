@@ -45,11 +45,15 @@ internal fun Cursor.asMessage() = ChatMessage(getLong(0), getString(1), getStrin
 internal const val MESSAGE_COLUMNS = "id, role, body, photo, audio, date"
 
 internal fun SQLiteDatabase.range(after: Long, through: Long = Long.MAX_VALUE): List<ChatMessage> = rawQuery(
-    "SELECT $MESSAGE_COLUMNS FROM visible_messages WHERE id > ? AND id <= ? ORDER BY id",
+    "SELECT $MESSAGE_COLUMNS FROM visible_messages WHERE id > ? AND id <= ? AND id NOT IN (SELECT message FROM call_messages) ORDER BY id",
     arrayOf(after.toString(), through.toString())
 ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.asMessage()) } }
 
-class MemoryStore(context: Context) : SQLiteOpenHelper(context.applicationContext, "huachangzai.db", null, 1) {
+class MemoryStore(context: Context) : SQLiteOpenHelper(context.applicationContext, "huachangzai.db", null, 2) {
+    @Volatile internal var activeCall: String? = null
+    @Volatile internal var liveSummary: LiveSummary? = null
+    internal var callStarted = 0L
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL, body TEXT NOT NULL, photo TEXT, audio TEXT, date TEXT NOT NULL)")
         db.execSQL("""CREATE TABLE memory (id INTEGER PRIMARY KEY CHECK (id = 1), generation INTEGER NOT NULL DEFAULT 0,
@@ -70,10 +74,20 @@ class MemoryStore(context: Context) : SQLiteOpenHelper(context.applicationContex
             CASE WHEN r.message_id IS NULL THEN m.photo END AS photo, m.audio, m.date, m.created_at
             FROM messages m LEFT JOIN message_redactions r ON r.message_id=m.id
             WHERE m.hidden=0 AND m.id > (SELECT cutoff FROM memory)""")
+        createCallIndex(db)
+    }
+
+    private fun createCallIndex(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE calls(session TEXT PRIMARY KEY, started INTEGER NOT NULL, ended INTEGER,
+            title TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', generation INTEGER NOT NULL DEFAULT 0)""")
+        db.execSQL("""CREATE TABLE call_messages(message INTEGER PRIMARY KEY, session TEXT NOT NULL,
+            processed INTEGER NOT NULL DEFAULT 0, played_ms INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0)""")
+        db.execSQL("CREATE INDEX call_history ON call_messages(session, message)")
+        db.execSQL("CREATE INDEX pending_calls ON call_messages(processed, session, message)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        throw IllegalStateException("不支持旧版数据库，请重新安装话常在。")
+        if (oldVersion == 1) createCallIndex(db)
     }
 
     internal suspend fun <T> transaction(block: SQLiteDatabase.() -> T): T = withContext(Dispatchers.IO) {
@@ -81,9 +95,15 @@ class MemoryStore(context: Context) : SQLiteOpenHelper(context.applicationContex
     }
 
     suspend fun messages(limit: Int = 200): List<ChatMessage> = withContext(Dispatchers.IO) {
-        readableDatabase.rawQuery("SELECT $MESSAGE_COLUMNS FROM messages ORDER BY id DESC LIMIT ?",
-            arrayOf(limit.coerceIn(1, 1_000).toString())).use { cursor ->
-            buildList { while (cursor.moveToNext()) add(cursor.asMessage()) }.asReversed()
+        readableDatabase.rawQuery("""SELECT id,role,body,photo,audio,date,NULL AS session,0 AS seconds FROM messages
+            WHERE id NOT IN (SELECT message FROM call_messages)
+            UNION ALL SELECT min(m.id),'call',c.title,NULL,NULL,datetime(c.started,'unixepoch','localtime'),c.session,
+                max(0,coalesce(c.ended,max(m.created_at))-c.started)
+            FROM calls c JOIN call_messages t ON t.session=c.session JOIN messages m ON m.id=t.message
+            GROUP BY c.session ORDER BY id DESC LIMIT ?""", arrayOf(limit.coerceIn(1, 1_000).toString())).use { rows ->
+            buildList {
+                while (rows.moveToNext()) add(rows.asMessage().copy(session = rows.getString(6), callSeconds = rows.getLong(7)))
+            }.asReversed()
         }
     }
 
@@ -91,7 +111,7 @@ class MemoryStore(context: Context) : SQLiteOpenHelper(context.applicationContex
         execSQL("UPDATE messages SET audio = ? WHERE id = ?", arrayOf(audioPath, id))
     }
 
-    suspend fun append(role: String, text: String, photoPath: String? = null, audioPath: String? = null) = transaction {
+    suspend fun append(role: String, text: String, photoPath: String? = null, audioPath: String? = null, callId: String? = null) = transaction {
         require(role == "user" || role == "assistant")
         val date = LocalDate.now().toString()
         val id = compileStatement("INSERT INTO messages (role, body, photo, audio, date, created_at) VALUES (?, ?, ?, ?, ?, strftime('%s','now'))").use {
@@ -101,6 +121,10 @@ class MemoryStore(context: Context) : SQLiteOpenHelper(context.applicationContex
             if (audioPath == null) it.bindNull(4) else it.bindString(4, audioPath)
             it.bindString(5, date)
             it.executeInsert()
+        }
+        if (callId != null) {
+            execSQL("INSERT OR IGNORE INTO calls(session,started) VALUES (?,?)", arrayOf(callId, callStarted))
+            execSQL("INSERT INTO call_messages(message,session) VALUES (?,?)", arrayOf(id, callId))
         }
         if (role == "assistant") {
             execSQL("""UPDATE messages SET hidden = 1 WHERE id = ? AND
@@ -123,11 +147,17 @@ class MemoryStore(context: Context) : SQLiteOpenHelper(context.applicationContex
 
     suspend fun prepareContext(budget: Int = DEFAULT_BUDGET): ChatContext = transaction {
         val state = progress()
-        val history = range(state.summarized)
+        val session = activeCall
+        val rolling = liveSummary?.takeIf { it.session == session && it.generation == state.generation }
+        val daily = range(state.summarized)
+        val history = if (session == null) daily else daily.turns().takeLast(3).flatten().map { it.copy(photoPath = null) } +
+            callContext(session).filter { it.id > (rolling?.through ?: 0) }
         val newest = history.lastOrNull { it.role == "user" }
         val overview = if (state.overviewDirty) fallbackOverview(budget) else state.overview.fitOverview(budget)
         val summary = state.summary.take(minOf(4_096, budget / 6))
         val notes = buildString {
+            if (rolling != null) appendLine("本次通话前文：${rolling.text}")
+            append(callNotes(session, state.generation, budget))
             if (summary.isNotBlank()) appendLine("对话摘要（截至消息 ${state.summarized}）：$summary")
             val updates = pendingNotes(state.indexed, budget)
             if (updates.isNotBlank()) appendLine("最新记录（优先于旧摘要）：\n$updates")
@@ -157,6 +187,8 @@ class MemoryStore(context: Context) : SQLiteOpenHelper(context.applicationContex
             appendLine("清空截至 #${state.cutoff}，压缩截至 #${state.summarized}，提取截至 #${state.extracted}")
             appendLine("压缩目标 ${state.target.takeIf { it > 0 } ?: "无"}，总览已评估至 E${state.indexed}")
             appendLine("摘要待修复 ${state.summaryDirty}，总览待更新 ${state.overviewDirty}，提取目标 ${state.extractionTarget}")
+            val pendingCalls = number("SELECT count(DISTINCT session) FROM call_messages WHERE processed=0")
+            appendLine("待整理通话 $pendingCalls 次")
             appendLine("经历及修订 $count 条，已撤回或替代 $retired 条")
             appendLine("总览占用 ${state.overview.toByteArray().size} / $OVERVIEW_BYTES 字节")
             appendLine("\n记忆总览\n${state.overview.ifBlank { "暂无" }}")

@@ -23,6 +23,8 @@ import androidx.core.content.FileProvider
 import cn.huachangzai.app.ui.HuaChangZaiHome
 import cn.huachangzai.app.ui.HuaChangZaiSettings
 import cn.huachangzai.app.ui.ActionConfirmation
+import cn.huachangzai.app.ui.CallScreen
+import cn.huachangzai.app.ui.CallArchive
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -31,6 +33,10 @@ class MainActivity : ComponentActivity() {
 
     private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) model.toggleRecording() else model.missingMicrophone()
+    }
+
+    private val callPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) model.startCall() else model.missingMicrophone()
     }
 
     private val camera = registerForActivityResult(ActivityResultContracts.TakePicture()) { success ->
@@ -55,14 +61,22 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                         val screens = rememberSaveableStateHolder()
-                        if (model.showSettings) {
+                        val phase = model.callPhase
+                        val archive = model.archive
+                        if (phase != null) {
+                            BackHandler { model.hangUp() }
+                            CallScreen(phase, model::callControl, model::hangUp)
+                        } else if (archive != null) {
+                            BackHandler { model.closeCall() }
+                            CallArchive(archive, model.home.busy, model::closeCall, model::replay)
+                        } else if (model.showSettings) {
                             BackHandler { model.closeSettings() }
                             HuaChangZaiSettings(model.settingFields, model::saveSettings, model::closeSettings,
                                 model.debug, busy = model.home.busy, error = model.settingsError ?: model.serviceError)
                         } else {
                             screens.SaveableStateProvider("home") {
-                                HuaChangZaiHome(model.home, ::toggleRecording, ::openCamera, model::replay,
-                                    model::retry, model::openSettings, model::sendText)
+                                HuaChangZaiHome(model.home, ::toggleRecording, ::startCall, ::openCamera, model::replay,
+                                    model::retry, model::openSettings, model::sendText, model::openCall)
                                 model.confirmation?.let { prompt ->
                                     if (!model.home.busy) ActionConfirmation(prompt) { accept ->
                                         model.decideAction(this@MainActivity, accept)
@@ -89,6 +103,15 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("camera_path", pendingPhoto?.absolutePath)
         super.onSaveInstanceState(outState)
+    }
+
+    private fun startCall() {
+        if (model.home.recording || !model.prepareInput()) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            model.startCall()
+        } else {
+            callPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
     private fun toggleRecording() {

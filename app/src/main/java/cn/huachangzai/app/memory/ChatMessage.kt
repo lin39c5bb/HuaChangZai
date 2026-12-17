@@ -16,5 +16,9 @@ data class ChatMessage(
     val text: String,
     val photoPath: String? = null,
     val audioPath: String? = null,
-    val date: String = java.time.LocalDate.now().toString()
+    val date: String = java.time.LocalDate.now().toString(),
+    val session: String? = null,
+    val callSeconds: Long = 0,
+    val playedMs: Int = -1,
+    val durationMs: Int = 0,
 )

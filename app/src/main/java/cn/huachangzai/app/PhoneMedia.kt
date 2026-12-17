@@ -13,6 +13,7 @@ import java.io.File
 internal class PhoneMedia(private val context: Context, private val onRecordingLimit: () -> Unit) {
     private var recorder: MediaRecorder? = null
     private var recordingFile: File? = null
+    private var onProgress: ((Int, Int) -> Unit)? = null
     private var player: MediaPlayer? = null
     private var localSpeech: TextToSpeech? = null
     private var localSpeechReady = false
@@ -80,7 +81,7 @@ internal class PhoneMedia(private val context: Context, private val onRecordingL
         recordingFile = null
     }
 
-    fun play(file: File, onFailure: () -> Unit) {
+    fun play(file: File, onDone: () -> Unit = {}, progress: ((Int, Int) -> Unit)? = null, onFailure: () -> Unit) {
         stopPlayback()
         val next = MediaPlayer()
         player = next
@@ -96,10 +97,18 @@ internal class PhoneMedia(private val context: Context, private val onRecordingL
                     if (speed != null && speed != 1f) {
                         runCatching { prepared.playbackParams = prepared.playbackParams.setSpeed(speed) }
                     }
+                    onProgress = progress
                     prepared.start()
                 }
             }
-            next.setOnCompletionListener { if (player === it) stopPlayback() }
+            next.setOnCompletionListener {
+                if (player === it) {
+                    onProgress?.invoke(-1, it.duration)
+                    onProgress = null
+                    stopPlayback()
+                    onDone()
+                }
+            }
             next.setOnErrorListener { failed, _, _ ->
                 if (player === failed) {
                     stopPlayback()
@@ -131,6 +140,10 @@ internal class PhoneMedia(private val context: Context, private val onRecordingL
     fun stopPlayback() {
         val current = player
         player = null
+        if (current != null) onProgress?.let { save ->
+            save(runCatching { current.currentPosition }.getOrDefault(0), runCatching { current.duration }.getOrDefault(0))
+        }
+        onProgress = null
         current?.release()
         localSpeech?.stop()
         tone?.stopTone()

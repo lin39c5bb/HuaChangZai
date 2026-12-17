@@ -1,5 +1,11 @@
 package cn.huachangzai.app.ui
 
+import cn.huachangzai.app.CallPhase
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.draw.rotate
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.os.Build
@@ -84,6 +90,11 @@ data class HomeMessage(
     val text: String,
     val photoPath: String? = null,
     val audioPath: String? = null,
+    val session: String? = null,
+    val date: String = "",
+    val callSeconds: Long = 0,
+    val playedMs: Int = -1,
+    val durationMs: Int = 0,
 )
 
 private val HuaChangZaiColors = lightColorScheme(
@@ -130,11 +141,13 @@ internal fun ActionConfirmation(prompt: String, decide: (Boolean) -> Unit) {
 fun HuaChangZaiHome(
     state: HomeState,
     onRecord: () -> Unit,
+    onCall: () -> Unit,
     onPhoto: () -> Unit,
     onReplay: (Long) -> Unit,
     onRetry: () -> Unit,
     onSettings: () -> Unit,
     onSendText: (String) -> Boolean,
+    onOpenCall: (String) -> Unit,
 ) {
     var typing by rememberSaveable { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
@@ -191,7 +204,9 @@ fun HuaChangZaiHome(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         items(state.messages, key = { it.id }) { message ->
-                            MessageBubble(message, !state.recording && (!state.busy || message.audioPath != null), onReplay)
+                            if (message.session != null) {
+                                CallCard(message, !state.recording && !state.busy) { onOpenCall(message.session) }
+                            } else MessageBubble(message, !state.recording && (!state.busy || message.audioPath != null), onReplay)
                         }
                     }
                 }
@@ -209,7 +224,7 @@ fun HuaChangZaiHome(
                         },
                     )
                 } else {
-                    HomeControls(state, onRecord, onPhoto, onRetry)
+                    HomeControls(state, onRecord, onCall, onPhoto, onRetry)
                 }
             }
         }
@@ -274,6 +289,14 @@ private fun MessageBubble(message: HomeMessage, canPlay: Boolean, onReplay: (Lon
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (message.date.length > 10) {
+                    val playback = when {
+                        !message.assistant || message.playedMs < 0 -> ""
+                        message.playedMs == 0 -> " · 未播放"
+                        else -> " · 播放到 " + elapsed(message.playedMs / 1000L) + " / " + elapsed(message.durationMs / 1000L)
+                    }
+                    Text(message.date.substringAfter(' ') + playback, style = MaterialTheme.typography.labelLarge)
+                }
                 message.photoPath?.let { ConversationPhoto(it) }
                 if (message.text.isNotBlank()) {
                     Text(message.text, style = MaterialTheme.typography.bodyLarge)
@@ -343,6 +366,7 @@ private fun ConversationPhoto(path: String) {
 private fun HomeControls(
     state: HomeState,
     onRecord: () -> Unit,
+    onCall: () -> Unit,
     onPhoto: () -> Unit,
     onRetry: () -> Unit,
 ) {
@@ -401,6 +425,13 @@ private fun HomeControls(
                         if (state.recording) "说完了" else "说话",
                     )
                 }
+                Button(
+                    onClick = onCall,
+                    enabled = !state.busy && !state.recording,
+                    modifier = Modifier.weight(1f).heightIn(min = 88.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    contentPadding = PaddingValues(8.dp),
+                ) { ActionLabel(HomeSymbol.Phone, "通话") }
                 FilledTonalButton(
                     onClick = onPhoto,
                     enabled = !state.busy && !state.recording,
@@ -428,13 +459,14 @@ private fun ActionLabel(symbol: HomeSymbol, label: String) {
 
 private enum class HomeSymbol(val drawable: Int?) {
     Microphone(android.R.drawable.ic_btn_speak_now),
+    Phone(android.R.drawable.ic_menu_call),
     Camera(android.R.drawable.ic_menu_camera),
     Stop(null),
     Play(android.R.drawable.ic_media_play),
 }
 
 @Composable
-private fun HomeIcon(symbol: HomeSymbol, color: Color, iconSize: Int) {
+private fun HomeIcon(symbol: HomeSymbol, color: Color, iconSize: Int, modifier: Modifier = Modifier) {
     val resource = symbol.drawable
     if (resource == null) {
         Canvas(Modifier.size((iconSize - 8).dp)) {
@@ -447,6 +479,90 @@ private fun HomeIcon(symbol: HomeSymbol, color: Color, iconSize: Int) {
         ContextCompat.getDrawable(context, resource)?.toBitmap()?.asImageBitmap()
     }
     bitmap?.let {
-        Image(it, contentDescription = null, modifier = Modifier.size(iconSize.dp), colorFilter = ColorFilter.tint(color))
+        Image(it, contentDescription = null, modifier = modifier.size(iconSize.dp), colorFilter = ColorFilter.tint(color))
+    }
+}
+
+@Composable
+internal fun CallScreen(phase: CallPhase, control: () -> Unit, hangUp: () -> Unit) {
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val previous = view.keepScreenOn
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = previous }
+    }
+    val (status, action) = when (phase) {
+        CallPhase.LISTENING -> "我在听" to "静音"
+        CallPhase.SPEECH -> "听到了，您接着说" to "静音"
+        CallPhase.MUTED -> "已静音" to "继续说话"
+        CallPhase.THINKING -> "想一想…" to null
+        CallPhase.PLAYING -> "正在回答" to "打断，我来说"
+    }
+    HuaChangZaiTheme {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterVertically),
+            ) {
+                Text("话常在", style = MaterialTheme.typography.headlineMedium)
+                val color = MaterialTheme.colorScheme.primary
+                when (phase) {
+                    CallPhase.THINKING -> CircularProgressIndicator(Modifier.size(88.dp))
+                    CallPhase.PLAYING -> HomeIcon(HomeSymbol.Play, color, 88)
+                    CallPhase.MUTED -> HomeIcon(HomeSymbol.Microphone, Color.Gray, 88)
+                    CallPhase.SPEECH -> HomeIcon(HomeSymbol.Microphone, Color(0xFF039455), 88)
+                    CallPhase.LISTENING -> HomeIcon(HomeSymbol.Microphone, color, 88)
+                }
+                Text(status, style = MaterialTheme.typography.headlineSmall)
+                Box(Modifier.fillMaxWidth().heightIn(min = 80.dp)) {
+                    if (action != null) FilledTonalButton(control, Modifier.fillMaxWidth().heightIn(min = 80.dp)) {
+                        HomeIcon(if (phase == CallPhase.PLAYING) HomeSymbol.Stop else HomeSymbol.Microphone, color, 32)
+                        Text(action, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.titleLarge)
+                    }
+                }
+                Button(hangUp, Modifier.fillMaxWidth().heightIn(min = 96.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) {
+                    HomeIcon(HomeSymbol.Phone, Color.White, 42, Modifier.rotate(135f))
+                    Text("挂断", Modifier.padding(start = 12.dp), style = MaterialTheme.typography.headlineSmall)
+                }
+            }
+        }
+    }
+}
+
+private fun elapsed(seconds: Long) = "%02d:%02d".format(seconds / 60, seconds % 60)
+
+@Composable
+private fun CallCard(message: HomeMessage, enabled: Boolean, open: () -> Unit) {
+    FilledTonalButton(open, enabled = enabled, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            HomeIcon(HomeSymbol.Phone, MaterialTheme.colorScheme.primary, 32)
+            Column(Modifier.weight(1f)) {
+                Text("语音通话  " + elapsed(message.callSeconds), style = MaterialTheme.typography.titleLarge)
+                Text(message.text.ifBlank { "查看通话记录" }, style = MaterialTheme.typography.bodyLarge)
+                Text(message.date.take(16), style = MaterialTheme.typography.labelLarge)
+            }
+            Text("〉", style = MaterialTheme.typography.headlineSmall)
+        }
+    }
+}
+
+@Composable
+internal fun CallArchive(messages: List<HomeMessage>, busy: Boolean, close: () -> Unit, replay: (Long) -> Unit) {
+    HuaChangZaiTheme {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalButton(close, enabled = !busy, modifier = Modifier.heightIn(min = 56.dp)) { Text("〈 返回") }
+                    Text("通话记录", Modifier.padding(start = 16.dp), style = MaterialTheme.typography.headlineSmall)
+                    if (busy) CircularProgressIndicator(Modifier.size(24.dp))
+                }
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
+                    items(messages, key = { it.id }) { MessageBubble(it, !busy, replay) }
+                }
+            }
+        }
     }
 }

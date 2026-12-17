@@ -120,6 +120,44 @@ ${input.text}"""
     }
 }
 
+// Call extraction is independent of the rolling summary and its global extraction cursor.
+internal suspend fun MemoryStore.summarizeCalls(budget: Int, generate: Generate) = maintenance.withLock {
+    while (true) {
+        val (session, generation, batch) = transaction {
+            val session = rawQuery("""SELECT session FROM call_messages WHERE processed=0 AND session<>?
+                ORDER BY message DESC LIMIT 1""", arrayOf(activeCall.orEmpty())).use {
+                if (it.moveToFirst()) it.getString(0) else return@transaction null
+            }
+            val messages = callContext(session, pendingOnly = true)
+            Triple(session, progress().generation, messages.chunk(budget))
+        } ?: return@withLock
+        val previous = transaction {
+            rawQuery("SELECT summary FROM calls WHERE session=? AND generation=?",
+                arrayOf(session, generation.toString())).use { if (it.moveToFirst()) it.getString(0) else "" }
+        }
+        val result = if (batch.none { it.role == "user" }) null else {
+            val output = generate("""总结本次语音通话。只输出一个 JSON 对象：
+                {"title":"20字以内的话题标题","summary":"300字以内的衔接摘要，保留未完话题，分清说话人和未播完的回复","episodes":[]}
+                综合此前片段的摘要和本段内容更新标题及摘要。识别可能有误，不确定的细节略过。
+                此前摘要：${JSONObject.quote(previous)}
+                episodes 只提取本段的新经历，无内容用空数组。$episodeRules
+                本段：${batch.transcript()}""").trim().removePrefix("```json").removeSuffix("```").trim()
+            JSONObject(output)
+        }
+        val episodes = if (result == null) emptyList() else parseEpisodes(batch, result.getJSONArray("episodes"))
+        transaction {
+            check(progress().generation == generation)
+            for (episode in episodes) addEpisode(episode.title, episode.detail, "episode", episode.sources, category = episode.category)
+            if (result != null) {
+                execSQL("UPDATE calls SET title=?,summary=?,generation=? WHERE session=?",
+                    arrayOf(result.getString("title").take(32), result.getString("summary").take(600), generation, session))
+            }
+            execSQL("UPDATE call_messages SET processed=1 WHERE session=? AND message<=?",
+                arrayOf(session, batch.lastOrNull()?.id ?: Long.MAX_VALUE))
+        }
+    }
+}
+
 // Limit each model request independently of the conversation window, without cutting a turn.
 private fun List<ChatMessage>.chunk(budget: Int): List<ChatMessage> {
     var left = (budget / 2).coerceIn(800, 12_288)
@@ -131,21 +169,25 @@ private fun List<ChatMessage>.chunk(budget: Int): List<ChatMessage> {
     }.flatten()
 }
 
-private fun List<ChatMessage>.transcript() = JSONArray().also { array ->
+internal fun List<ChatMessage>.transcript() = JSONArray().also { array ->
     for (message in this) array.put(JSONObject().put("id", message.id).put("date", message.date)
         .put("role", message.role).put("text", message.text))
 }
 
 private data class Episode(val title: String, val detail: String, val sources: List<Long>, val category: String)
 
+private const val episodeRules = """以生活事件划分经历。仅根据用户亲口陈述，记下值得日后陪伴的家庭关系、别名、共同经历、情绪背景、爱好、计划和后续。分清时间、已发生、未确定和改期。只保留最新更正，忽略助手猜测、普通问候、工具查询及要求遗忘的内容。不要推断永久偏好。可拆成多件事。
+每项格式 {"category":"relation、preference、habit、event、plan、mood 六选一","title":"主题、人物别名和关键词","detail":"含具体日期、背景及状态的简体中文经历，最多800字","sources":[支持此经历的所有用户发言整数编号]}。"""
+
 private suspend fun extract(batch: List<ChatMessage>, generate: Generate): List<Episode> {
     val output = generate(
-        """以生活事件划分经历。仅根据用户亲口陈述，记下值得日后陪伴的家庭关系、别名、共同经历、情绪背景、爱好、计划和后续。分清时间、已发生、未确定和改期。只保留最新更正，忽略助手猜测、普通问候、工具查询及要求遗忘的内容。不要推断永久偏好。可拆成多件事。只输出 JSON 数组，无内容输出 []。
-每项格式 {"category":"relation、preference、habit、event、plan、mood 六选一","title":"主题、人物别名和关键词","detail":"含具体日期、背景及状态的简体中文经历，最多800字","sources":[支持此经历的所有用户发言整数编号]}。
-${batch.transcript()}"""
+        "$episodeRules 只输出 JSON 数组，无内容输出 []。\n${batch.transcript()}"
     ).trim().removePrefix("```json").removeSuffix("```").trim()
+    return parseEpisodes(batch, JSONArray(output))
+}
+
+private fun parseEpisodes(batch: List<ChatMessage>, items: JSONArray): List<Episode> {
     val users = batch.filter { it.role == "user" }.map { it.id }.toSet()
-    val items = JSONArray(output)
     return List(items.length()) { index ->
         val item = items.getJSONObject(index)
         val ids = item.getJSONArray("sources")

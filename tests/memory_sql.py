@@ -39,6 +39,34 @@ class MemorySQL(unittest.TestCase):
         query = sql(retrieval, 'WITH live').replace('$LIVE', live).replace('$match', match).replace('$raw', raw)
         return [row[0] for row in self.db.execute(query, (*terms, 8))]
 
+    def test_call_upgrade_timeline_and_isolation(self):
+        store = source('MemoryStore')
+        migration = store.split('fun createCallIndex(', 1)[1].split('\n    }', 1)[0]
+        for _, statement in re.findall(r'db.execSQL\(("""|")(.*?)\1', migration, re.S):
+            self.db.execute(statement)
+        timeline = sql(store, 'SELECT id,role,body,photo,audio,date,NULL')
+        self.assertEqual(len(self.db.execute(timeline, (200,)).fetchall()), 5)
+        self.db.executemany('INSERT INTO calls(session,started,ended) VALUES (?,100,856)', [('a',), ('b',)])
+        self.db.executemany('INSERT INTO call_messages(message,session) VALUES (?,?)',
+                            [(1, 'a'), (2, 'a'), (4, 'b')])
+        rows = self.db.execute(timeline, (200,)).fetchall()
+        self.assertEqual([r[0] for r in rows], [5, 4, 3, 1])
+        self.assertEqual(rows[-1][6:], ('a', 756))
+        daily = re.search(r'"(SELECT \$MESSAGE_COLUMNS FROM visible_messages WHERE id > [^"]+)"', store)[1]
+        self.assertEqual(list(self.db.execute(daily.replace('$MESSAGE_COLUMNS', 'id'), (0, 100))), [(3,), (5,)])
+        pending = sql(source('Compaction'), 'SELECT session FROM call_messages')
+        self.assertEqual(self.db.execute(pending, ('a',)).fetchone(), ('b',))
+        visible = sql(source('Calls'), 'SELECT v.id,v.role')
+        archive = sql(source('Calls'), 'SELECT m.id,m.role')
+        self.db.execute("UPDATE call_messages SET played_ms=2000,duration_ms=8000 WHERE message=2")
+        self.assertEqual(self.db.execute(archive, ('a',)).fetchall()[1][-2:], (2000, 8000))
+        self.db.execute("UPDATE call_messages SET processed=1 WHERE session='a'")
+        self.assertEqual(list(self.db.execute(visible, ('a', '1'))), [])
+        self.assertEqual(len(list(self.db.execute(visible, ('a', '0')))), 2)
+        self.db.execute('UPDATE memory SET cutoff=2')
+        self.assertEqual(list(self.db.execute(visible, ('a', '0'))), [])
+        self.assertEqual(len(list(self.db.execute(archive, ('a',)))), 2)
+
     def test_partial_coverage(self):
         self.assertEqual(self.search('阿玲'), ['M1'])
         self.assertEqual(self.search('复诊'), ['E4', 'E3', 'E1'])
